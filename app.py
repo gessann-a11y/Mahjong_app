@@ -17,8 +17,13 @@ st.set_page_config(
     layout="centered",
 )
 
+if "active_spreadsheet" not in st.session_state:
+    st.session_state.active_spreadsheet = DEFAULT_BOOK_NAME
+
+active_book = st.session_state.active_spreadsheet
+
 st.title("🀄 雀譜")
-st.caption("対局戦績・和了役・相性分析")
+st.caption(f"対局戦績・和了役・相性分析 ｜ 接続先: {active_book}")
 
 MENU_PAGES = [
     "プレイヤー管理",
@@ -71,8 +76,8 @@ def cached_yaku_master():
 
 
 @st.cache_data(ttl=60)
-def cached_all_data():
-    return fetch_all_sheets_data()
+def cached_all_data(book_target: str):
+    return fetch_all_sheets_data(book_target)
 
 
 def clear_all_caches():
@@ -98,7 +103,7 @@ def show_flash():
 
 
 yaku_df = cached_yaku_master()
-all_data = cached_all_data()
+all_data = cached_all_data(active_book)
 today_str = get_today_jst_str()
 sessions = parse_sessions(all_data)
 default_session_label = pick_default_session_label(sessions, today_str)
@@ -132,7 +137,7 @@ if page == "プレイヤー管理":
             if not name_clean:
                 st.error("プレイヤー名を入力してください")
             else:
-                add_player(name_clean)
+                add_player(name_clean, book_target=active_book)
                 clear_all_caches()
                 set_flash("success", f"「{name_clean}」を追加しました")
                 st.rerun()
@@ -155,9 +160,9 @@ elif page == "対局日管理":
     st.info(f"今日の対局日（JST）: {today_str}")
 
     if st.button("今日の対局日を作成 / 更新", use_container_width=True):
-        create_session(today_str)
+        create_session(today_str, book_target=active_book)
         clear_all_caches()
-        refreshed_data = cached_all_data()
+        refreshed_data = cached_all_data(active_book)
         refreshed_sessions = parse_sessions(refreshed_data)
         today_labels = [
             f"{d} (ID:{sid})" for sid, d in refreshed_sessions if d == today_str
@@ -209,7 +214,7 @@ elif page == "対局日管理":
             if st.button(
                 "参加者を保存", type="primary", use_container_width=True
             ):
-                add_session_players(session_id, members)
+                add_session_players(session_id, members, book_target=active_book)
                 st.session_state.pop(f"table_players_{session_id}", None)
                 clear_all_caches()
                 set_flash("success", "参加者を保存しました")
@@ -229,7 +234,7 @@ elif page == "半荘登録":
             type="primary",
             use_container_width=True,
         ):
-            create_session(today_str)
+            create_session(today_str, book_target=active_book)
             clear_all_caches()
             set_flash("success", f"{today_str} の対局日を作成しました")
             st.rerun()
@@ -416,7 +421,6 @@ elif page == "半荘登録":
             for idx, m in zip(indices, ordered_group):
                 rank_order[idx] = m
 
-    # 保存前プレビュー（合計100,000点時）
     if sum(scores.values()) == 100000:
         preview_rows = calc_points(scores, rank_order, attacker)
         with st.expander("計算プレビュー（順位・pt）", expanded=False):
@@ -438,9 +442,9 @@ elif page == "半荘登録":
         if total != 100000:
             st.error(f"合計点数が {total:,} 点です（100,000点にしてください）")
         else:
-            game_id, round_no = create_game(session_id)
+            game_id, round_no = create_game(session_id, book_target=active_book)
             results = calc_points(scores, rank_order, attacker)
-            save_game_results_batch(game_id, results)
+            save_game_results_batch(game_id, results, book_target=active_book)
             clear_all_caches()
             set_flash("success", f"{round_no}回戦を保存しました")
             st.rerun()
@@ -477,7 +481,7 @@ elif page == "半荘登録":
             "削除内容を確認しました", key="confirm_delete_game"
         )
         if st.button("削除実行", disabled=not confirm_del):
-            delete_game(game_dict[target])
+            delete_game(game_dict[target], book_target=active_book)
             clear_all_caches()
             st.session_state.confirm_delete_game = False
             set_flash("info", f"{target} を削除しました")
@@ -561,6 +565,7 @@ elif page == "和了登録":
                         loser=pending["loser"],
                         session_id=pending["session_id"],
                         hand_type=pending["hand_type"],
+                        book_target=active_book,
                     )
                     clear_all_caches()
                     for k in list(st.session_state.keys()):
@@ -779,7 +784,7 @@ elif page == "和了登録":
                 st.caption(w["timestamp"])
             with c2:
                 if st.button("取消", key=f"del_win_{w['win_id']}"):
-                    delete_win(w["win_id"])
+                    delete_win(w["win_id"], book_target=active_book)
                     clear_all_caches()
                     set_flash("info", f"{w['player']} の和了を取り消しました")
                     st.rerun()
@@ -1055,6 +1060,69 @@ elif page == "分析":
                 st.caption("ロン和了のデータがまだありません。")
 
         with sub_manage:
+            st.subheader("接続先スプレッドシートの選択")
+            st.caption(
+                f"現在接続中：**{active_book}**（サービスアカウントと共有されたスプレッドシートを選択またはURL/名前指定できます）"
+            )
+
+            available_books = list_available_spreadsheets()
+            book_titles = [b["title"] for b in available_books]
+            if DEFAULT_BOOK_NAME not in book_titles:
+                book_titles = [DEFAULT_BOOK_NAME] + book_titles
+
+            choice_options = book_titles + [
+                "URLまたはスプレッドシート名を直接入力"
+            ]
+            current_choice = (
+                active_book
+                if active_book in book_titles
+                else "URLまたはスプレッドシート名を直接入力"
+            )
+            selected_choice = st.selectbox(
+                "スプレッドシートを選択",
+                choice_options,
+                index=choice_options.index(current_choice),
+                key="manage_book_choice",
+            )
+
+            target_book_input = selected_choice
+            if selected_choice == "URLまたはスプレッドシート名を直接入力":
+                custom_val = st.text_input(
+                    "スプレッドシート名 または URL",
+                    value="" if active_book in book_titles else active_book,
+                    placeholder="例：麻雀戦績DB_2026下期 または https://docs.google.com/spreadsheets/d/...",
+                    key="manage_custom_book_input",
+                )
+                target_book_input = custom_val.strip()
+
+            if st.button(
+                "✅ このスプレッドシートに切り替える",
+                type="primary",
+                use_container_width=True,
+            ):
+                if not target_book_input:
+                    st.error("スプレッドシート名またはURLを入力してください。")
+                else:
+                    try:
+                        _ = fetch_all_sheets_data(target_book_input)
+                        st.session_state.active_spreadsheet = target_book_input
+                        for k in list(st.session_state.keys()):
+                            if k.startswith("table_players_") or k.startswith(
+                                "applied_table_"
+                            ):
+                                st.session_state.pop(k, None)
+                        clear_all_caches()
+                        set_flash(
+                            "success",
+                            f"接続先を「{target_book_input}」に切り替えました",
+                        )
+                        st.rerun()
+                    except Exception as e:
+                        st.error(
+                            f"切り替えに失敗しました。共有権限やシート構成（7シート）を確認してください。\n詳細: {e}"
+                        )
+
+            st.divider()
             st.subheader("バックアップ・最新化")
             st.caption(
                 "全7シートのデータをExcel形式でダウンロードできます。"
@@ -1063,7 +1131,7 @@ elif page == "分析":
             st.download_button(
                 label="📥 全戦績データをExcelでダウンロード",
                 data=excel_bytes,
-                file_name=f"janpu_backup_{today_str}.xlsx",
+                file_name=f"janpu_backup_{active_book}_{today_str}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 use_container_width=True,
             )

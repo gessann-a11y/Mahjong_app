@@ -1,5 +1,6 @@
 from datetime import datetime
 import io
+import re
 from zoneinfo import ZoneInfo
 
 import gspread
@@ -8,6 +9,17 @@ import pandas as pd
 import streamlit as st
 
 JST = ZoneInfo("Asia/Tokyo")
+DEFAULT_BOOK_NAME = "麻雀戦績DB"
+
+REQUIRED_SHEETS = [
+    "players",
+    "sessions",
+    "session_players",
+    "games",
+    "game_results",
+    "win_events",
+    "win_yaku",
+]
 
 scope = [
     "https://spreadsheets.google.com/feeds",
@@ -15,19 +27,55 @@ scope = [
     "https://www.googleapis.com/auth/drive",
 ]
 
-creds_dict = dict(st.secrets["gcp_service_account"])
-creds = ServiceAccountCredentials.from_json_keyfile_dict(creds_dict, scope)
-client = gspread.authorize(creds)
 
-book = client.open("麻雀戦績DB")
+@st.cache_resource
+def get_gspread_client():
+    creds_dict = dict(st.secrets["gcp_service_account"])
+    creds = ServiceAccountCredentials.from_json_keyfile_dict(creds_dict, scope)
+    return gspread.authorize(creds)
 
-players_ws = book.worksheet("players")
-sessions_ws = book.worksheet("sessions")
-session_players_ws = book.worksheet("session_players")
-games_ws = book.worksheet("games")
-game_results_ws = book.worksheet("game_results")
-win_events_ws = book.worksheet("win_events")
-win_yaku_ws = book.worksheet("win_yaku")
+
+def list_available_spreadsheets() -> list[dict]:
+    """サービスアカウントからアクセス可能なスプレッドシート一覧を返す"""
+    client = get_gspread_client()
+    try:
+        books = client.openall()
+    except Exception:
+        return []
+    items = []
+    for b in books:
+        items.append(
+            {
+                "title": b.title,
+                "id": b.id,
+                "url": f"https://docs.google.com/spreadsheets/d/{b.id}",
+            }
+        )
+    return items
+
+
+def _extract_spreadsheet_id(target: str) -> str | None:
+    if not target:
+        return None
+    m = re.search(r"/spreadsheets/d/([a-zA-Z0-9-_]+)", target.strip())
+    if m:
+        return m.group(1)
+    return None
+
+
+def open_target_book(book_target: str | None = None):
+    client = get_gspread_client()
+    target = (book_target or "").strip() or DEFAULT_BOOK_NAME
+    sheet_id = _extract_spreadsheet_id(target)
+    if sheet_id:
+        return client.open_by_key(sheet_id)
+    return client.open(target)
+
+
+def get_worksheets(book_target: str | None = None):
+    book = open_target_book(book_target)
+    return {name: book.worksheet(name) for name in REQUIRED_SHEETS}
+
 
 # ルール設定
 DEFAULT_UMA = [20, 10, -10, -20]
@@ -46,16 +94,9 @@ def now_jst_str() -> str:
 # ------------------------
 # 全シート一括取得（API制限対策）
 # ------------------------
-def fetch_all_sheets_data():
-    return {
-        "players": players_ws.get_all_values(),
-        "sessions": sessions_ws.get_all_values(),
-        "session_players": session_players_ws.get_all_values(),
-        "games": games_ws.get_all_values(),
-        "game_results": game_results_ws.get_all_values(),
-        "win_events": win_events_ws.get_all_values(),
-        "win_yaku": win_yaku_ws.get_all_values(),
-    }
+def fetch_all_sheets_data(book_target: str | None = None):
+    ws_map = get_worksheets(book_target)
+    return {name: ws_map[name].get_all_values() for name in REQUIRED_SHEETS}
 
 
 def build_excel_backup(all_data):
@@ -81,32 +122,36 @@ def build_excel_backup(all_data):
 
 
 # ------------------------
-# 書き込み・削除系
+# 書き込み・削除系（book_target を受け取れるように拡張）
 # ------------------------
-def add_player(name):
-    rows = players_ws.col_values(1)
+def add_player(name, book_target: str | None = None):
+    ws = get_worksheets(book_target)["players"]
+    rows = ws.col_values(1)
     if name not in rows:
-        players_ws.append_row([name])
+        ws.append_row([name])
 
 
-def get_next_session_id():
-    rows = sessions_ws.get_all_values()
+def get_next_session_id(book_target: str | None = None):
+    ws = get_worksheets(book_target)["sessions"]
+    rows = ws.get_all_values()
     if len(rows) <= 1:
         return 1
     ids = [int(r[0]) for r in rows[1:] if r and r[0].isdigit()]
     return (max(ids) + 1) if ids else 1
 
 
-def create_session(play_date):
-    rows = sessions_ws.get_all_values()
+def create_session(play_date, book_target: str | None = None):
+    ws = get_worksheets(book_target)["sessions"]
+    rows = ws.get_all_values()
     for r in rows[1:]:
         if len(r) >= 2 and r[1] == play_date:
             return
-    sessions_ws.append_row([get_next_session_id(), play_date])
+    ws.append_row([get_next_session_id(book_target), play_date])
 
 
-def add_session_players(session_id, players):
-    rows = session_players_ws.get_all_values()
+def add_session_players(session_id, players, book_target: str | None = None):
+    ws = get_worksheets(book_target)["session_players"]
+    rows = ws.get_all_values()
     header = rows[0] if rows else ["session_id", "player"]
     keep = [header]
 
@@ -117,21 +162,23 @@ def add_session_players(session_id, players):
     for p in players:
         keep.append([session_id, p])
 
-    session_players_ws.clear()
-    session_players_ws.append_rows(keep)
+    ws.clear()
+    ws.append_rows(keep)
 
 
-def get_next_game_id():
-    rows = games_ws.get_all_values()
+def get_next_game_id(book_target: str | None = None):
+    ws = get_worksheets(book_target)["games"]
+    rows = ws.get_all_values()
     if len(rows) <= 1:
         return 1
     ids = [int(r[0]) for r in rows[1:] if r and r[0].isdigit()]
     return (max(ids) + 1) if ids else 1
 
 
-def create_game(session_id):
-    rows = games_ws.get_all_values()
-    game_id = get_next_game_id()
+def create_game(session_id, book_target: str | None = None):
+    ws = get_worksheets(book_target)["games"]
+    rows = ws.get_all_values()
+    game_id = get_next_game_id(book_target)
     round_no = (
         len(
             [
@@ -142,22 +189,25 @@ def create_game(session_id):
         )
         + 1
     )
-    games_ws.append_row([game_id, session_id, round_no])
+    ws.append_row([game_id, session_id, round_no])
     return game_id, round_no
 
 
-def save_game_results_batch(game_id, results):
+def save_game_results_batch(game_id, results, book_target: str | None = None):
+    ws = get_worksheets(book_target)["game_results"]
     rows = [
         [game_id, row["player"], row["score"], row["rank"], row["point"]]
         for row in results
     ]
-    game_results_ws.append_rows(rows)
+    ws.append_rows(rows)
 
 
-def delete_game(game_id):
+def delete_game(game_id, book_target: str | None = None):
     target_id = int(game_id)
+    ws_map = get_worksheets(book_target)
 
-    g_rows = games_ws.get_all_values()
+    g_ws = ws_map["games"]
+    g_rows = g_ws.get_all_values()
     if g_rows:
         g_header = g_rows[0]
         g_keep = [
@@ -165,10 +215,11 @@ def delete_game(game_id):
             for r in g_rows[1:]
             if not (r and r[0].isdigit() and int(r[0]) == target_id)
         ]
-        games_ws.clear()
-        games_ws.append_rows([g_header] + g_keep)
+        g_ws.clear()
+        g_ws.append_rows([g_header] + g_keep)
 
-    r_rows = game_results_ws.get_all_values()
+    r_ws = ws_map["game_results"]
+    r_rows = r_ws.get_all_values()
     if r_rows:
         r_header = r_rows[0]
         r_keep = [
@@ -176,12 +227,13 @@ def delete_game(game_id):
             for r in r_rows[1:]
             if not (r and r[0].isdigit() and int(r[0]) == target_id)
         ]
-        game_results_ws.clear()
-        game_results_ws.append_rows([r_header] + r_keep)
+        r_ws.clear()
+        r_ws.append_rows([r_header] + r_keep)
 
 
-def get_next_win_id():
-    rows = win_events_ws.get_all_values()
+def get_next_win_id(book_target: str | None = None):
+    ws = get_worksheets(book_target)["win_events"]
+    rows = ws.get_all_values()
     if len(rows) <= 1:
         return 1
     ids = [int(r[0]) for r in rows[1:] if r and r[0].isdigit()]
@@ -195,13 +247,15 @@ def save_win(
     loser=None,
     session_id=None,
     hand_type="門前",
+    book_target: str | None = None,
 ):
-    win_id = get_next_win_id()
+    ws_map = get_worksheets(book_target)
+    win_id = get_next_win_id(book_target)
     loser_value = loser if (win_type == "ロン" and loser) else ""
     sid_value = session_id if session_id is not None else ""
     hand_value = hand_type if hand_type in ("門前", "鳴き") else "門前"
 
-    win_events_ws.append_row(
+    ws_map["win_events"].append_row(
         [
             win_id,
             player,
@@ -214,27 +268,30 @@ def save_win(
     )
 
     if yaku_data:
-        win_yaku_ws.append_rows(
+        ws_map["win_yaku"].append_rows(
             [[win_id, yaku, cnt] for yaku, cnt in yaku_data.items()]
         )
 
 
-def delete_win(win_id):
+def delete_win(win_id, book_target: str | None = None):
     target_id = str(win_id)
+    ws_map = get_worksheets(book_target)
 
-    e_rows = win_events_ws.get_all_values()
+    e_ws = ws_map["win_events"]
+    e_rows = e_ws.get_all_values()
     if e_rows:
         e_header = e_rows[0]
         e_keep = [r for r in e_rows[1:] if not (r and str(r[0]) == target_id)]
-        win_events_ws.clear()
-        win_events_ws.append_rows([e_header] + e_keep)
+        e_ws.clear()
+        e_ws.append_rows([e_header] + e_keep)
 
-    y_rows = win_yaku_ws.get_all_values()
+    y_ws = ws_map["win_yaku"]
+    y_rows = y_ws.get_all_values()
     if y_rows:
         y_header = y_rows[0]
         y_keep = [r for r in y_rows[1:] if not (r and str(r[0]) == target_id)]
-        win_yaku_ws.clear()
-        win_yaku_ws.append_rows([y_header] + y_keep)
+        y_ws.clear()
+        y_ws.append_rows([y_header] + y_keep)
 
 
 # ------------------------
