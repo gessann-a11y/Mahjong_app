@@ -201,6 +201,7 @@ elif page == "半荘登録":
         st.stop()
 
     table_key = f"table_players_{session_id}"
+    last_applied_key = f"applied_table_{session_id}"
 
     # 参加者がちょうど4人なら自動でその4人を卓メンバーに設定
     if len(pool) == 4:
@@ -223,6 +224,7 @@ elif page == "半荘登録":
                 "この4人で開始する", type="primary", use_container_width=True
             ):
                 st.session_state[table_key] = list(chosen_four)
+                st.session_state[last_applied_key] = None
                 st.rerun()
         else:
             st.info(f"あと {4 - len(chosen_four)} 人選んでください")
@@ -231,6 +233,12 @@ elif page == "半荘登録":
     # ここから先は確定した4人だけで進行
     players = st.session_state[table_key]
 
+    # メンバーが新しく確定したタイミングで、4人分の点数を初期値 250 にリセット
+    if st.session_state.get(last_applied_key) != tuple(players):
+        for p in players:
+            st.session_state[f"score_100_{session_id}_{p}"] = 250
+        st.session_state[last_applied_key] = tuple(players)
+
     top_info_col, top_btn_col = st.columns([3, 1])
     with top_info_col:
         st.markdown(f"**現在の卓（4人）：** {' ／ '.join(players)}")
@@ -238,6 +246,7 @@ elif page == "半荘登録":
         if len(pool) > 4:
             if st.button("4人変更", use_container_width=True):
                 st.session_state.pop(table_key, None)
+                st.session_state[last_applied_key] = None
                 st.rerun()
 
     st.subheader("半荘結果")
