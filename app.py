@@ -1,5 +1,4 @@
 from datetime import date
-import inspect
 import pandas as pd
 import streamlit as st
 
@@ -24,11 +23,27 @@ MENU_PAGES = [
     "分析",
 ]
 
+SPECIAL_YAKU = ["役牌", "ドラ", "赤ドラ", "裏ドラ"]
+QUICK_YAKU_CANDIDATES = [
+    "立直",
+    "リーチ",
+    "門前清自摸和",
+    "ツモ",
+    "断么九",
+    "タンヤオ",
+    "平和",
+    "ピンフ",
+    "役牌",
+    "ドラ",
+    "赤ドラ",
+    "裏ドラ",
+]
+
 
 # ------------------------
 # キャッシュ・通知ヘルパー
 # ------------------------
-@st.cache_data(ttl=60)
+@st.cache_data(ttl=120)
 def cached_yaku_master():
     return load_yaku_master()
 
@@ -63,6 +78,31 @@ def cached_games(session_id):
     return get_games(session_id)
 
 
+@st.cache_data(ttl=15)
+def cached_recent_wins(limit=15, session_id=None):
+    return get_recent_wins(limit=limit, session_id=session_id)
+
+
+@st.cache_data(ttl=15)
+def cached_player_stats(player, session_id=None):
+    return get_player_stats(player, session_id=session_id)
+
+
+@st.cache_data(ttl=15)
+def cached_win_detail_stats(player, session_id=None):
+    return get_win_detail_stats(player, session_id=session_id)
+
+
+@st.cache_data(ttl=15)
+def cached_yaku_stats(player, session_id=None):
+    return get_yaku_stats(player, session_id=session_id)
+
+
+@st.cache_data(ttl=15)
+def cached_game_history(player, session_id=None, limit=20):
+    return get_game_history(player, session_id=session_id, limit=limit)
+
+
 def clear_all_caches():
     st.cache_data.clear()
 
@@ -83,21 +123,6 @@ def show_flash():
         else:
             st.info(msg)
         st.session_state.flash = None
-
-
-def call_save_win(player, selected, win_type="ツモ", loser=None):
-    """db_gsheet.save_win の引数定義に合わせて安全に呼び出す"""
-    sig = inspect.signature(save_win)
-    params = sig.parameters
-    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-
-    kwargs = {}
-    if has_var_kw or "win_type" in params:
-        kwargs["win_type"] = win_type
-    if has_var_kw or "loser" in params:
-        kwargs["loser"] = loser
-
-    return save_win(player, selected, **kwargs)
 
 
 yaku_df = cached_yaku_master()
@@ -206,7 +231,9 @@ elif page == "半荘登録":
         st.stop()
 
     st.subheader("半荘結果")
-    st.caption("100点単位で入力します（例：250 ＝ 25,000点、合計 1000 で 100,000点）")
+    st.caption(
+        f"100点単位で入力（250 ＝ 25,000点、合計 1000）／ ウマ: {DEFAULT_UMA} ／ 返し: {RETURN_SCORE} ／ 飛び: ±{TOBI_PENALTY}pt"
+    )
 
     auto_last = st.checkbox("最後の1人を合計1000になるよう自動計算する", value=True)
 
@@ -243,6 +270,9 @@ elif page == "半荘登録":
                 delta=f"{rem_100 * 100:,} 点",
                 delta_color="off",
             )
+
+        if rem_100 < -100 or rem_100 > 1200:
+            st.warning(f"{last_one} の自動計算値が {rem_100}（{rem_100 * 100:,}点）です。入力値を確認してください。")
     else:
         col1, col2 = st.columns(2)
         for i, p in enumerate(players):
@@ -272,7 +302,7 @@ elif page == "半荘登録":
     tobi_player = next((p for p, s in scores.items() if s < 0), None)
     attacker = None
     if tobi_player:
-        st.warning(f"{tobi_player} が箱下（{scores[tobi_player]}点）です")
+        st.warning(f"{tobi_player} が箱下（{scores[tobi_player]:,}点）です")
         attacker = st.selectbox(
             "飛ばしたプレイヤー",
             [p for p in players if p != tobi_player],
@@ -288,9 +318,9 @@ elif page == "半荘登録":
 
     for s, members in score_groups.items():
         if len(members) >= 2:
-            st.warning(f"{s}点（{s // 100}）で同点があります。上位から順に選んでください。")
+            st.warning(f"{s:,}点（{s // 100}）で同点があります。上位から順に選んでください。")
             chosen_order = st.multiselect(
-                f"{s}点の順位（上から順）",
+                f"{s:,}点の順位（上から順）",
                 members,
                 default=members,
                 key=f"tie_order_{session_id}_{s}",
@@ -303,7 +333,7 @@ elif page == "半荘登録":
     if st.button("半荘を保存", type="primary", use_container_width=True):
         total = sum(scores.values())
         if total != 100000:
-            st.error(f"合計点数が {total} 点です（100,000点にしてください）")
+            st.error(f"合計点数が {total:,} 点です（100,000点にしてください）")
         else:
             game_id, round_no = create_game(session_id)
             results = calc_points(scores, rank_order, attacker)
@@ -349,6 +379,7 @@ elif page == "半荘登録":
         if st.button("削除実行", disabled=not confirm_del):
             delete_game(game_dict[target])
             clear_all_caches()
+            st.session_state.confirm_delete_game = False
             set_flash("info", f"{target} を削除しました")
             st.rerun()
 
@@ -359,24 +390,29 @@ elif page == "半荘登録":
 elif page == "和了登録":
     st.header("和了登録")
 
-    special_yaku = ["役牌", "ドラ", "赤ドラ", "裏ドラ"]
     all_players = cached_players()
-
     if not all_players:
         st.warning("先にプレイヤーを登録してください")
         st.stop()
 
-    # 対局日が登録されていれば、最新の対局日のメンバー（4人）を優先候補にする
     sessions = cached_sessions()
+    session_id = None
     session_players = []
     if sessions:
-        latest_session_id = sessions[0][0]
-        session_players = cached_session_players(latest_session_id)
+        session_options = {"記録しない（通算扱い）": None} | {
+            f"{d} (ID:{sid})": sid for sid, d in sessions
+        }
+        selected_ses_label = st.selectbox("紐づける対局日", list(session_options.keys()))
+        session_id = session_options[selected_ses_label]
+        if session_id is not None:
+            session_players = cached_session_players(session_id)
 
     candidate_players = session_players if len(session_players) == 4 else all_players
 
     if "pending_win" not in st.session_state:
         st.session_state.pending_win = None
+    if "submitting_win" not in st.session_state:
+        st.session_state.submitting_win = False
 
     # --- 確認画面 ---
     if st.session_state.pending_win is not None:
@@ -391,28 +427,38 @@ elif page == "和了登録":
 
         st.markdown("**選んだ役:**")
         for yaku_name, cnt in pending["selected"].items():
-            if yaku_name in special_yaku:
+            if yaku_name in SPECIAL_YAKU:
                 st.write(f"- {yaku_name} × {cnt}")
             else:
                 st.write(f"- {yaku_name}")
 
         col_ok, col_back = st.columns(2)
         with col_ok:
-            if st.button("はい、登録する", type="primary", use_container_width=True):
-                call_save_win(
-                    pending["player"],
-                    pending["selected"],
-                    win_type=pending["win_type"],
-                    loser=pending["loser"],
-                )
-                clear_all_caches()
-                for k in list(st.session_state.keys()):
-                    if k.startswith("yaku_chk_"):
-                        st.session_state[k] = False
-                    elif k.startswith("yaku_cnt_"):
-                        st.session_state[k] = 1
-                st.session_state.pending_win = None
-                set_flash("success", "和了を登録しました！")
+            if st.button(
+                "はい、登録する",
+                type="primary",
+                use_container_width=True,
+                disabled=st.session_state.submitting_win,
+            ):
+                st.session_state.submitting_win = True
+                try:
+                    save_win(
+                        pending["player"],
+                        pending["selected"],
+                        win_type=pending["win_type"],
+                        loser=pending["loser"],
+                        session_id=pending["session_id"],
+                    )
+                    clear_all_caches()
+                    for k in list(st.session_state.keys()):
+                        if k.startswith("yaku_chk_") or k.startswith("quick_chk_"):
+                            st.session_state[k] = False
+                        elif k.startswith("yaku_cnt_") or k.startswith("quick_cnt_"):
+                            st.session_state[k] = 1
+                    st.session_state.pending_win = None
+                    set_flash("success", "和了を登録しました！")
+                finally:
+                    st.session_state.submitting_win = False
                 st.rerun()
 
         with col_back:
@@ -448,20 +494,47 @@ elif page == "和了登録":
                     loser = other_players[0]
 
         st.divider()
+
+        # よく使う役（クイック選択）
+        all_yaku_names = set(yaku_df["役名"].dropna().tolist())
+        quick_names = [q for q in QUICK_YAKU_CANDIDATES if q in all_yaku_names]
         selected = {}
 
+        if quick_names:
+            st.subheader("よく使う役（クイック選択）")
+            q_col1, q_col2 = st.columns(2)
+            for i, name in enumerate(quick_names):
+                target_col = q_col1 if i % 2 == 0 else q_col2
+                q_key = f"quick_chk_{name}"
+                checked = target_col.checkbox(name, key=q_key)
+                if checked:
+                    if name in SPECIAL_YAKU:
+                        cnt = target_col.number_input(
+                            f"{name}の数",
+                            min_value=1,
+                            value=1,
+                            step=1,
+                            key=f"quick_cnt_{name}",
+                        )
+                        selected[name] = cnt
+                    else:
+                        selected[name] = 1
+
+        st.subheader("カテゴリ別すべての役")
         categories = list(yaku_df["カテゴリ"].unique())
-        for idx_cat, category in enumerate(categories):
-            with st.expander(category, expanded=(idx_cat == 0)):
+        for category in categories:
+            with st.expander(category, expanded=False):
                 target = yaku_df[yaku_df["カテゴリ"] == category]
                 col1, col2 = st.columns(2)
                 for i, (_, row) in enumerate(target.iterrows()):
                     name = row["役名"]
+                    if name in quick_names:
+                        continue
                     target_col = col1 if i % 2 == 0 else col2
                     chk_key = f"yaku_chk_{category}_{name}"
                     checked = target_col.checkbox(name, key=chk_key)
                     if checked:
-                        if name in special_yaku:
+                        if name in SPECIAL_YAKU:
                             cnt = target_col.number_input(
                                 f"{name}の数",
                                 min_value=1,
@@ -475,7 +548,7 @@ elif page == "和了登録":
 
         if selected:
             yaku_summary = "、".join(
-                f"{k}×{v}" if k in special_yaku else k for k, v in selected.items()
+                f"{k}×{v}" if k in SPECIAL_YAKU else k for k, v in selected.items()
             )
             detail_text = "ツモ" if win_type == "ツモ" else f"ロン（放銃：{loser}）"
             st.info(f"【{player} / {detail_text}】 {yaku_summary}")
@@ -491,59 +564,141 @@ elif page == "和了登録":
                     "win_type": win_type,
                     "loser": loser,
                     "selected": selected,
+                    "session_id": session_id,
                 }
                 st.rerun()
+
+    # --- 直近の和了一覧＆取り消し ---
+    st.divider()
+    st.subheader("直近の和了履歴（取り消し可）")
+    recent_wins = cached_recent_wins(limit=10, session_id=session_id)
+    if recent_wins:
+        for w in recent_wins:
+            y_text = "、".join(
+                f"{yn}×{yc}" if yn in SPECIAL_YAKU else yn for yn, yc in w["yaku_list"]
+            )
+            method_text = (
+                "ツモ" if w["win_type"] == "ツモ" else f"ロン（放銃：{w['loser']}）"
+            )
+            c1, c2 = st.columns([4, 1])
+            with c1:
+                st.write(f"**{w['player']}**（{method_text}）— {y_text}")
+                st.caption(w["timestamp"])
+            with c2:
+                if st.button("取消", key=f"del_win_{w['win_id']}"):
+                    delete_win(w["win_id"])
+                    clear_all_caches()
+                    set_flash("info", f"{w['player']} の和了を取り消しました")
+                    st.rerun()
+    else:
+        st.caption("該当する和了履歴はありません。")
 
 
 # ------------------------
 # 分析
 # ------------------------
 elif page == "分析":
+    st.header("分析")
+
     players = cached_players()
     if not players:
+        st.warning("プレイヤーが登録されていません。")
         st.stop()
 
-    player = st.selectbox("プレイヤー", players)
+    sessions = cached_sessions()
+    filter_options = {"全期間（通算）": None} | {
+        f"{d} (ID:{sid})": sid for sid, d in sessions
+    }
+    selected_filter_label = st.selectbox("集計対象", list(filter_options.keys()))
+    filter_session_id = filter_options[selected_filter_label]
 
-    total_win = get_total_wins(player)
-    game_stats = get_player_stats(player)
+    tab_personal, tab_compare = st.tabs(["個人分析", "全プレイヤー比較"])
 
-    game_count = game_stats[0] or 0
-    avg_rank = game_stats[1] or 0
-    top_count = game_stats[2] or 0
-    last_count = game_stats[3] or 0
-    total_point = game_stats[4] or 0
+    with tab_personal:
+        player = st.selectbox("プレイヤー", players, key="analysis_player")
 
-    col1, col2, col3 = st.columns(3)
-    col1.metric("総和了数", total_win)
-    col2.metric("累計ポイント", f"{total_point:+.0f}")
-    col3.metric("平均順位", f"{avg_rank:.2f}")
+        game_stats = cached_player_stats(player, session_id=filter_session_id)
+        win_details = cached_win_detail_stats(player, session_id=filter_session_id)
 
-    if game_count > 0:
-        top_rate = (top_count / game_count) * 100
-        last_rate = (last_count / game_count) * 100
-    else:
-        top_rate = 0
-        last_rate = 0
+        game_count = game_stats[0] or 0
+        avg_rank = game_stats[1] or 0
+        top_count = game_stats[2] or 0
+        last_count = game_stats[3] or 0
+        total_point = game_stats[4] or 0
 
-    col4, col5 = st.columns(2)
-    col4.metric("トップ率", f"{top_rate:.1f}%")
-    col5.metric("ラス率", f"{last_rate:.1f}%")
+        col1, col2, col3 = st.columns(3)
+        col1.metric("半荘数", game_count)
+        col2.metric("累計ポイント", f"{total_point:+.0f}")
+        col3.metric("平均順位", f"{avg_rank:.2f}")
 
-    st.divider()
-    st.subheader(f"{player} の役ランキング")
-    stats = get_yaku_stats(player)
-    if stats:
-        yaku_table = pd.DataFrame(stats, columns=["役名", "回数"])
-        st.dataframe(yaku_table, hide_index=True, use_container_width=True)
-    else:
-        st.caption("和了データがありません。")
+        if game_count > 0:
+            top_rate = (top_count / game_count) * 100
+            last_rate = (last_count / game_count) * 100
+        else:
+            top_rate = 0.0
+            last_rate = 0.0
 
-    st.divider()
-    st.subheader("最近の半荘")
-    history = get_game_history(player)
-    if history:
-        hist_table = pd.DataFrame(history, columns=["日付/回戦", "素点", "順位", "pt"])
-        st.dataframe(hist_table, hide_index=True, use_container_width=True)
-    else:
-        st.caption("半荘履歴がありません。")
+        col4, col5, col6 = st.columns(3)
+        col4.metric("トップ率", f"{top_rate:.1f}%")
+        col5.metric("ラス率", f"{last_rate:.1f}%")
+        col6.metric("総和了数", win_details["total_wins"])
+
+        st.subheader("和了・放銃の内訳")
+        w1, w2, w3, w4 = st.columns(4)
+        w1.metric("ツモ", win_details["tsumo_count"])
+        w2.metric("ロン", win_details["ron_count"])
+        w3.metric("ツモ率", f"{win_details['tsumo_rate']:.1f}%")
+        w4.metric("放銃回数", win_details["deal_in_count"])
+
+        if win_details["deal_in_by_winner"]:
+            st.caption("放銃相手の内訳：" + "、".join(
+                f"{who}へ{cnt}回" for who, cnt in win_details["deal_in_by_winner"]
+            ))
+
+        st.divider()
+        st.subheader(f"{player} の役ランキング")
+        stats = cached_yaku_stats(player, session_id=filter_session_id)
+        if stats:
+            yaku_table = pd.DataFrame(stats, columns=["役名", "回数"])
+            st.dataframe(yaku_table, hide_index=True, use_container_width=True)
+        else:
+            st.caption("和了データがありません。")
+
+        st.divider()
+        st.subheader("最近の半荘")
+        history = cached_game_history(player, session_id=filter_session_id, limit=20)
+        if history:
+            hist_table = pd.DataFrame(history, columns=["対局/回戦", "素点", "順位", "pt"])
+            st.dataframe(hist_table, hide_index=True, use_container_width=True)
+        else:
+            st.caption("半荘履歴がありません。")
+
+    with tab_compare:
+        st.subheader("全プレイヤー横並び比較")
+        comp_rows = []
+        for p in players:
+            g_cnt, a_rnk, t_cnt, l_cnt, tot_pt = cached_player_stats(
+                p, session_id=filter_session_id
+            )
+            w_det = cached_win_detail_stats(p, session_id=filter_session_id)
+            comp_rows.append(
+                {
+                    "プレイヤー": p,
+                    "半荘": g_cnt,
+                    "累計pt": round(tot_pt),
+                    "平均順位": round(a_rnk, 2) if g_cnt > 0 else 0.0,
+                    "トップ率(%)": round((t_cnt / g_cnt * 100), 1) if g_cnt > 0 else 0.0,
+                    "ラス率(%)": round((l_cnt / g_cnt * 100), 1) if g_cnt > 0 else 0.0,
+                    "和了": w_det["total_wins"],
+                    "ツモ率(%)": round(w_det["tsumo_rate"], 1),
+                    "放銃": w_det["deal_in_count"],
+                }
+            )
+
+        comp_df = pd.DataFrame(comp_rows).sort_values(by="累計pt", ascending=False)
+        st.dataframe(comp_df, hide_index=True, use_container_width=True)
+
+        if not comp_df.empty:
+            st.subheader("累計ポイント比較")
+            chart_df = comp_df.set_index("プレイヤー")[["累計pt"]]
+            st.bar_chart(chart_df)
