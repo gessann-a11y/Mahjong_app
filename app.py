@@ -153,19 +153,25 @@ elif page == "対局日管理":
             st.warning("先に「プレイヤー管理」からプレイヤーを登録してください")
         else:
             members = st.multiselect(
-                "参加者（4人推奨）",
+                "その日の参加者（4人 / 8人 / 12人など全員選択可）",
                 players,
                 default=[m for m in current_members if m in players],
             )
-            if len(members) != 4:
+            if len(members) < 4:
                 st.caption(
-                    f"現在 {len(members)} 人選択中（半荘登録には4人必要です）"
+                    f"現在 {len(members)} 人選択中（半荘登録には4人以上必要です）"
+                )
+            elif len(members) > 4:
+                st.caption(
+                    f"現在 {len(members)} 人選択中（半荘登録画面で卓ごとの4人を選べます）"
                 )
 
             if st.button(
                 "参加者を保存", type="primary", use_container_width=True
             ):
                 add_session_players(session_id, members)
+                # 参加者変更時は卓の確定状態をリセット
+                st.session_state.pop(f"table_players_{session_id}", None)
                 clear_all_caches()
                 set_flash("success", "参加者を保存しました")
                 st.rerun()
@@ -174,7 +180,7 @@ elif page == "対局日管理":
 
 
 # ------------------------
-# 半荘登録
+# 半荘登録（最初に4人を選んだら、その後はその4人で進める）
 # ------------------------
 elif page == "半荘登録":
     sessions = parse_sessions(all_data)
@@ -186,10 +192,53 @@ elif page == "半荘登録":
     selected_label = st.selectbox("対局日", list(session_options.keys()))
     session_id = session_options[selected_label]
 
-    players = parse_session_players(all_data, session_id)
-    if len(players) != 4:
-        st.warning("「対局日管理」で参加者を4人登録してください")
+    session_members = parse_session_players(all_data, session_id)
+    all_registered = parse_players(all_data)
+    pool = session_members if session_members else all_registered
+
+    if len(pool) < 4:
+        st.warning("「対局日管理」で参加者を4人以上登録してください")
         st.stop()
+
+    table_key = f"table_players_{session_id}"
+
+    # 参加者がちょうど4人なら自動でその4人を卓メンバーに設定
+    if len(pool) == 4:
+        st.session_state[table_key] = list(pool)
+
+    # まだこの卓の4人が確定していない場合（8人・12人開催で代表者が最初に4人を選ぶステップ）
+    if table_key not in st.session_state or len(st.session_state[table_key]) != 4:
+        st.subheader("この卓の4人を選択（最初に1回だけ選択）")
+        st.caption(
+            "選んだ4人は保持され、その後の点数入力・保存はこの4人で進みます。"
+        )
+        chosen_four = st.multiselect(
+            "打つ4人を選択（4人）",
+            pool,
+            max_selections=4,
+            key=f"pick_four_{session_id}",
+        )
+        if len(chosen_four) == 4:
+            if st.button(
+                "この4人で開始する", type="primary", use_container_width=True
+            ):
+                st.session_state[table_key] = list(chosen_four)
+                st.rerun()
+        else:
+            st.info(f"あと {4 - len(chosen_four)} 人選んでください")
+        st.stop()
+
+    # ここから先は確定した4人だけで進行
+    players = st.session_state[table_key]
+
+    top_info_col, top_btn_col = st.columns([3, 1])
+    with top_info_col:
+        st.markdown(f"**現在の卓（4人）：** {' ／ '.join(players)}")
+    with top_btn_col:
+        if len(pool) > 4:
+            if st.button("4人変更", use_container_width=True):
+                st.session_state.pop(table_key, None)
+                st.rerun()
 
     st.subheader("半荘結果")
     st.caption(
@@ -374,9 +423,7 @@ elif page == "和了登録":
         if session_id is not None:
             session_players = parse_session_players(all_data, session_id)
 
-    candidate_players = (
-        session_players if len(session_players) == 4 else all_players
-    )
+    candidate_players = session_players if session_players else all_players
 
     if "pending_win" not in st.session_state:
         st.session_state.pending_win = None
@@ -475,7 +522,7 @@ elif page == "和了登録":
                 st.error("放銃者を選択できる他のプレイヤーがいません")
             else:
                 loser = st.segmented_control(
-                    "放銃したプレイヤー（残り3人）",
+                    "放銃したプレイヤー",
                     other_players,
                     default=other_players[0],
                 )
@@ -640,9 +687,6 @@ elif page == "分析":
         ["対戦結果（ポイント）", "和了・役分析"]
     )
 
-    # ========================================
-    # 1. 対戦結果（ポイント）
-    # ========================================
     with main_tab_results:
         st.subheader("対戦日別ポイント表")
         st.caption(
@@ -662,7 +706,9 @@ elif page == "分析":
                 key="daily_point_matrix_table",
             )
 
-            selected_rows = event.selection.rows if event and event.selection else []
+            selected_rows = (
+                event.selection.rows if event and event.selection else []
+            )
             if selected_rows:
                 row_idx = selected_rows[0]
                 clicked_label = matrix_df.index[row_idx]
@@ -679,7 +725,9 @@ elif page == "分析":
                     else:
                         st.caption("この日の半荘データがありません。")
                 else:
-                    st.caption("「合計」行が選択されています。詳細を見たい対戦日の行をクリックしてください。")
+                    st.caption(
+                        "「合計」行が選択されています。詳細を見たい対戦日の行をクリックしてください。"
+                    )
         else:
             st.caption("対戦結果データがまだありません。")
 
@@ -723,9 +771,6 @@ elif page == "分析":
         else:
             st.caption("推移を表示するための半荘データがまだありません。")
 
-    # ========================================
-    # 2. 和了・役分析
-    # ========================================
     with main_tab_yaku:
         sessions = parse_sessions(all_data)
         filter_options = {"全期間（通算）": None} | {
@@ -740,7 +785,6 @@ elif page == "分析":
             ["個人和了・役", "放銃相性・全体", "データ管理"]
         )
 
-        # --- 個人和了・役 ---
         with sub_personal:
             player = st.selectbox(
                 "プレイヤー", players, key="yaku_analysis_player"
@@ -793,7 +837,6 @@ elif page == "分析":
             else:
                 st.caption("和了データがありません。")
 
-        # --- 放銃相性・全体 ---
         with sub_matrix:
             st.subheader("和了・鳴き・放銃の全体比較")
             y_comp_rows = []
@@ -828,7 +871,6 @@ elif page == "分析":
             else:
                 st.caption("ロン和了のデータがまだありません。")
 
-        # --- データ管理 ---
         with sub_manage:
             st.subheader("バックアップ・最新化")
             st.caption(

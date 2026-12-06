@@ -138,10 +138,6 @@ def create_game(session_id):
     return game_id, round_no
 
 
-def save_game_result(game_id, player_name, score, rank, point):
-    game_results_ws.append_row([game_id, player_name, score, rank, point])
-
-
 def save_game_results_batch(game_id, results):
     rows = [
         [game_id, row["player"], row["score"], row["rank"], row["point"]]
@@ -390,15 +386,10 @@ def parse_daily_total(all_data, session_id):
 
 
 def parse_daily_point_matrix(all_data, players):
-    """
-    縦：対戦日（新しい順）、横：プレイヤー の日別ポイント表を返す
-    戻り値: (matrix_df, session_id_by_label)
-    """
     session_rows = all_data.get("sessions", [])
     game_rows = all_data.get("games", [])
     result_rows = all_data.get("game_results", [])
 
-    # 対戦日ごとにセッションを集約（同日に複数セッションIDがある場合も対応）
     sessions_by_date = {}
     for s in session_rows[1:]:
         if len(s) >= 2 and s[0] and s[1]:
@@ -406,13 +397,11 @@ def parse_daily_point_matrix(all_data, players):
             d_str = s[1]
             sessions_by_date.setdefault(d_str, []).append(sid)
 
-    # game_id -> session_id
     game_to_sid = {}
     for g in game_rows[1:]:
         if len(g) >= 2 and g[0] and g[1]:
             game_to_sid[int(g[0])] = int(g[1])
 
-    # session_id -> {player: pt}
     pt_by_sid = {}
     for r in result_rows[1:]:
         if len(r) >= 5 and r[0]:
@@ -446,13 +435,13 @@ def parse_daily_point_matrix(all_data, players):
     df.loc["合計"] = df.sum().round().astype(int)
     return df, session_id_by_label
 
+
 def parse_games_detail_for_session_ids(all_data, session_ids):
-    """指定された session_id リストに紐づく半荘詳細表（縦：回戦、横：4人、値：pt、最下行：合計）を返す"""
+    """指定された session_id リストに紐づく半荘詳細表（縦：回戦、横：参加者、値：pt、最下行：合計）を返す"""
     sid_set = set(session_ids)
     game_rows = all_data.get("games", [])
     result_rows = all_data.get("game_results", [])
 
-    # game_id -> (session_id, round_no)
     game_info = {}
     for g in game_rows[1:]:
         if len(g) >= 3 and g[0] and g[1] and g[2]:
@@ -463,13 +452,16 @@ def parse_games_detail_for_session_ids(all_data, session_ids):
     if not game_info:
         return pd.DataFrame()
 
-    # 同日に複数枠がある場合でも通しの回戦ラベルになるようソート
-    sorted_gids = sorted(game_info.keys(), key=lambda gid: (game_info[gid][0], game_info[gid][1]))
+    sorted_gids = sorted(
+        game_info.keys(), key=lambda gid: (game_info[gid][0], game_info[gid][1])
+    )
     gid_to_label = {}
     multi_session = len(sid_set) > 1
     for gid in sorted_gids:
         sid, round_no = game_info[gid]
-        gid_to_label[gid] = f"枠{sid}-{round_no}回戦" if multi_session else f"{round_no}回戦"
+        gid_to_label[gid] = (
+            f"枠{sid}-{round_no}回戦" if multi_session else f"{round_no}回戦"
+        )
 
     records = []
     player_order = []
@@ -492,7 +484,16 @@ def parse_games_detail_for_session_ids(all_data, session_ids):
         return pd.DataFrame()
 
     df = pd.DataFrame(records)
-    ordered_labels = [gid_to_label[gid] for gid in sorted_gids if gid in {int(r[0]) for r in result_rows[1:] if len(r) >= 5 and r[0]}]
+    ordered_labels = [
+        gid_to_label[gid]
+        for gid in sorted_gids
+        if gid
+        in {
+            int(r[0])
+            for r in result_rows[1:]
+            if len(r) >= 5 and r[0]
+        }
+    ]
     table = df.pivot(index="回戦", columns="プレイヤー", values="pt").fillna(0)
     table = table.reindex(index=ordered_labels, columns=player_order).astype(int)
     table.loc["合計"] = table.sum().astype(int)
