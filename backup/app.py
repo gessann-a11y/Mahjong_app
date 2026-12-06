@@ -1,9 +1,13 @@
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
 import pandas as pd
 import streamlit as st
 
 from db_gsheet import *
 from master_loader import load_yaku_master
+
+JST = ZoneInfo("Asia/Tokyo")
 
 # 初期化
 init_db()
@@ -43,8 +47,24 @@ QUICK_YAKU_CANDIDATES = [
 
 
 # ------------------------
-# 一括キャッシュ・通知ヘルパー
+# 日付・キャッシュ・通知ヘルパー
 # ------------------------
+def get_today_jst_str() -> str:
+    return datetime.now(JST).date().isoformat()
+
+
+def pick_default_session_label(
+    sessions: list[tuple[int, str]], today_str: str
+) -> str | None:
+    if not sessions:
+        return None
+    today_labels = [f"{d} (ID:{sid})" for sid, d in sessions if d == today_str]
+    if today_labels:
+        return today_labels[0]
+    latest_sid, latest_date = sessions[0]
+    return f"{latest_date} (ID:{latest_sid})"
+
+
 @st.cache_data(ttl=120)
 def cached_yaku_master():
     return load_yaku_master()
@@ -79,6 +99,9 @@ def show_flash():
 
 yaku_df = cached_yaku_master()
 all_data = cached_all_data()
+today_str = get_today_jst_str()
+sessions = parse_sessions(all_data)
+default_session_label = pick_default_session_label(sessions, today_str)
 
 # 画面上部に横並びメニュー（スマホでも画面を塞がない）
 page = st.segmented_control(
@@ -129,20 +152,37 @@ if page == "プレイヤー管理":
 elif page == "対局日管理":
     st.header("対局日管理")
 
-    today = str(date.today())
-    st.info(f"今日の対局日: {today}")
+    st.info(f"今日の対局日（JST）: {today_str}")
 
     if st.button("今日の対局日を作成 / 更新", use_container_width=True):
-        create_session(today)
+        create_session(today_str)
         clear_all_caches()
-        set_flash("success", f"{today} の対局日を用意しました")
+        refreshed_data = cached_all_data()
+        refreshed_sessions = parse_sessions(refreshed_data)
+        today_labels = [
+            f"{d} (ID:{sid})" for sid, d in refreshed_sessions if d == today_str
+        ]
+        if today_labels:
+            st.session_state["session_manager_select"] = today_labels[0]
+        set_flash("success", f"{today_str} の対局日を用意しました")
         st.rerun()
 
-    sessions = parse_sessions(all_data)
     if sessions:
         session_options = {f"{d} (ID:{sid})": sid for sid, d in sessions}
+        option_labels = list(session_options.keys())
+
+        if (
+            "session_manager_select" not in st.session_state
+            or st.session_state["session_manager_select"] not in session_options
+        ):
+            st.session_state["session_manager_select"] = (
+                default_session_label or option_labels[0]
+            )
+
         selected_label = st.selectbox(
-            "対局日を選択", list(session_options.keys())
+            "対局日を選択",
+            option_labels,
+            key="session_manager_select",
         )
         session_id = session_options[selected_label]
 
@@ -183,13 +223,33 @@ elif page == "対局日管理":
 # 半荘登録（最初に4人を選んだら、その後はその4人で進める）
 # ------------------------
 elif page == "半荘登録":
-    sessions = parse_sessions(all_data)
     if not sessions:
         st.warning("先に対局日を作成してください")
+        if st.button(
+            f"今日の対局日（{today_str}）を作成",
+            type="primary",
+            use_container_width=True,
+        ):
+            create_session(today_str)
+            clear_all_caches()
+            set_flash("success", f"{today_str} の対局日を作成しました")
+            st.rerun()
         st.stop()
 
     session_options = {f"{d} (ID:{sid})": sid for sid, d in sessions}
-    selected_label = st.selectbox("対局日", list(session_options.keys()))
+    labels = list(session_options.keys())
+    default_idx = (
+        labels.index(default_session_label)
+        if default_session_label in labels
+        else 0
+    )
+
+    selected_label = st.selectbox(
+        "対局日",
+        labels,
+        index=default_idx,
+        key="hanchou_session_select",
+    )
     session_id = session_options[selected_label]
 
     session_members = parse_session_players(all_data, session_id)
@@ -418,15 +478,23 @@ elif page == "和了登録":
         st.warning("先にプレイヤーを登録してください")
         st.stop()
 
-    sessions = parse_sessions(all_data)
     session_id = None
     session_players = []
     if sessions:
         session_options = {"記録しない（通算扱い）": None} | {
             f"{d} (ID:{sid})": sid for sid, d in sessions
         }
+        labels = list(session_options.keys())
+        default_idx = (
+            labels.index(default_session_label)
+            if default_session_label in labels
+            else 0
+        )
         selected_ses_label = st.selectbox(
-            "紐づける対局日", list(session_options.keys())
+            "紐づける対局日",
+            labels,
+            index=default_idx,
+            key="win_session_select",
         )
         session_id = session_options[selected_ses_label]
         if session_id is not None:
@@ -781,7 +849,6 @@ elif page == "分析":
             st.caption("推移を表示するための半荘データがまだありません。")
 
     with main_tab_yaku:
-        sessions = parse_sessions(all_data)
         filter_options = {"全期間（通算）": None} | {
             f"{d} (ID:{sid})": sid for sid, d in sessions
         }

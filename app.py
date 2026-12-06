@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -31,14 +31,14 @@ MENU_PAGES = [
 DORA_YAKU = ["ドラ", "赤ドラ", "裏ドラ"]
 SPECIAL_YAKU = ["役牌", "ドラ", "赤ドラ", "裏ドラ"]
 QUICK_YAKU_CANDIDATES = [
-    "立直",
     "リーチ",
-    "門前清自摸和",
+    "立直",
     "ツモ",
-    "断么九",
+    "門前清自摸和",
     "タンヤオ",
-    "平和",
+    "断么九",
     "ピンフ",
+    "平和",
     "役牌",
     "ドラ",
     "赤ドラ",
@@ -210,7 +210,6 @@ elif page == "対局日管理":
                 "参加者を保存", type="primary", use_container_width=True
             ):
                 add_session_players(session_id, members)
-                # 参加者変更時は卓の確定状態をリセット
                 st.session_state.pop(f"table_players_{session_id}", None)
                 clear_all_caches()
                 set_flash("success", "参加者を保存しました")
@@ -220,7 +219,7 @@ elif page == "対局日管理":
 
 
 # ------------------------
-# 半荘登録（最初に4人を選んだら、その後はその4人で進める）
+# 半荘登録
 # ------------------------
 elif page == "半荘登録":
     if not sessions:
@@ -263,11 +262,9 @@ elif page == "半荘登録":
     table_key = f"table_players_{session_id}"
     last_applied_key = f"applied_table_{session_id}"
 
-    # 参加者がちょうど4人なら自動でその4人を卓メンバーに設定
     if len(pool) == 4:
         st.session_state[table_key] = list(pool)
 
-    # まだこの卓の4人が確定していない場合（8人・12人開催で代表者が最初に4人を選ぶステップ）
     if table_key not in st.session_state or len(st.session_state[table_key]) != 4:
         st.subheader("この卓の4人を選択（最初に1回だけ選択）")
         st.caption(
@@ -290,16 +287,14 @@ elif page == "半荘登録":
             st.info(f"あと {4 - len(chosen_four)} 人選んでください")
         st.stop()
 
-    # ここから先は確定した4人だけで進行
     players = st.session_state[table_key]
 
-    # メンバーが新しく確定したタイミングで、4人分の点数を初期値 250 にリセット
     if st.session_state.get(last_applied_key) != tuple(players):
         for p in players:
             st.session_state[f"score_100_{session_id}_{p}"] = 250
         st.session_state[last_applied_key] = tuple(players)
 
-    top_info_col, top_btn_col = st.columns([3, 1])
+    top_info_col, top_btn_col, reset_btn_col = st.columns([3, 1, 1])
     with top_info_col:
         st.markdown(f"**現在の卓（4人）：** {' ／ '.join(players)}")
     with top_btn_col:
@@ -308,6 +303,11 @@ elif page == "半荘登録":
                 st.session_state.pop(table_key, None)
                 st.session_state[last_applied_key] = None
                 st.rerun()
+    with reset_btn_col:
+        if st.button("250に戻す", use_container_width=True):
+            for p in players:
+                st.session_state[f"score_100_{session_id}_{p}"] = 250
+            st.rerun()
 
     st.subheader("半荘結果")
     st.caption(
@@ -416,6 +416,23 @@ elif page == "半荘登録":
             for idx, m in zip(indices, ordered_group):
                 rank_order[idx] = m
 
+    # 保存前プレビュー（合計100,000点時）
+    if sum(scores.values()) == 100000:
+        preview_rows = calc_points(scores, rank_order, attacker)
+        with st.expander("計算プレビュー（順位・pt）", expanded=False):
+            prev_df = pd.DataFrame(
+                [
+                    {
+                        "順位": r["rank"],
+                        "プレイヤー": r["player"],
+                        "素点": f"{r['score']:,}",
+                        "pt": f"{r['point']:+d}",
+                    }
+                    for r in preview_rows
+                ]
+            )
+            st.dataframe(prev_df, hide_index=True, use_container_width=True)
+
     if st.button("半荘を保存", type="primary", use_container_width=True):
         total = sum(scores.values())
         if total != 100000:
@@ -443,7 +460,7 @@ elif page == "半荘登録":
     else:
         st.caption("まだ半荘結果がありません。")
 
-    st.subheader("今日のトータル")
+    st.subheader("この対局日のトータル")
     totals = parse_daily_total(all_data, session_id)
     if totals:
         cols = st.columns(len(totals))
@@ -721,7 +738,28 @@ elif page == "和了登録":
 
     st.divider()
     st.subheader("直近の和了履歴（取り消し可）")
-    recent_wins = parse_recent_wins(all_data, limit=10, session_id=session_id)
+
+    f_col1, f_col2 = st.columns(2)
+    with f_col1:
+        hist_player = st.selectbox(
+            "履歴絞り込み（プレイヤー）",
+            ["全員"] + all_players,
+            key="win_hist_player",
+        )
+    with f_col2:
+        hist_type = st.selectbox(
+            "履歴絞り込み（和了方法）",
+            ["すべて", "ツモ", "ロン"],
+            key="win_hist_type",
+        )
+
+    recent_wins = parse_recent_wins(
+        all_data,
+        limit=15,
+        session_id=session_id,
+        player=hist_player,
+        win_type=hist_type,
+    )
     if recent_wins:
         for w in recent_wins:
             y_text = "、".join(
@@ -765,13 +803,43 @@ elif page == "分析":
     )
 
     with main_tab_results:
+        scope_options = ["全期間", "直近10半荘", "直近20半荘"] + [
+            f"対局日: {d} (ID:{sid})" for sid, d in sessions
+        ]
+        selected_scope = st.selectbox(
+            "集計対象（成績・推移・相性）",
+            scope_options,
+            key="results_scope_select",
+        )
+
+        allowed_gids = None
+        selected_sid_for_trend = None
+        if selected_scope == "直近10半荘":
+            allowed_gids = get_filtered_game_ids(all_data, recent_n_games=10)
+        elif selected_scope == "直近20半荘":
+            allowed_gids = get_filtered_game_ids(all_data, recent_n_games=20)
+        elif selected_scope.startswith("対局日: "):
+            matched_sid = next(
+                (
+                    sid
+                    for sid, d in sessions
+                    if f"対局日: {d} (ID:{sid})" == selected_scope
+                ),
+                None,
+            )
+            if matched_sid is not None:
+                selected_sid_for_trend = matched_sid
+                allowed_gids = get_filtered_game_ids(
+                    all_data, session_id=matched_sid
+                )
+
         st.subheader("対戦日別ポイント表")
         st.caption(
             "縦：対戦日 ／ 横：プレイヤー。対戦日の行をクリックすると、その日の半荘詳細が表示されます。"
         )
 
         matrix_df, session_id_by_label = parse_daily_point_matrix(
-            all_data, players
+            all_data, players, allowed_game_ids=allowed_gids
         )
 
         if not matrix_df.empty:
@@ -809,24 +877,29 @@ elif page == "分析":
             st.caption("対戦結果データがまだありません。")
 
         st.divider()
-        st.subheader("通算・全プレイヤー成績比較")
+        st.subheader("全プレイヤー成績比較（順位分布・飛び・最高記録）")
         comp_rows = []
         for p in players:
-            g_cnt, a_rnk, t_cnt, l_cnt, tot_pt = parse_player_stats(
-                all_data, p, session_id=None
+            st_ext = parse_player_stats_extended(
+                all_data, p, allowed_game_ids=allowed_gids
             )
+            g_cnt = st_ext["games"]
             comp_rows.append(
                 {
                     "プレイヤー": p,
                     "半荘": g_cnt,
-                    "累計pt": round(tot_pt),
-                    "平均順位": round(a_rnk, 2) if g_cnt > 0 else 0.0,
-                    "トップ率(%)": round((t_cnt / g_cnt * 100), 1)
+                    "累計pt": round(st_ext["total_pt"]),
+                    "平均順位": round(st_ext["avg_rank"], 2) if g_cnt > 0 else 0.0,
+                    "1着率(%)": round((st_ext["first_count"] / g_cnt * 100), 1)
                     if g_cnt > 0
                     else 0.0,
-                    "ラス率(%)": round((l_cnt / g_cnt * 100), 1)
+                    "4着率(%)": round((st_ext["fourth_count"] / g_cnt * 100), 1)
                     if g_cnt > 0
                     else 0.0,
+                    "1/2/3/4着": f"{st_ext['first_count']}/{st_ext['second_count']}/{st_ext['third_count']}/{st_ext['fourth_count']}",
+                    "飛び/飛ばし": f"{st_ext['tobi_count']}/{st_ext['tobashi_count']}",
+                    "最高pt": round(st_ext["max_pt"]),
+                    "最高素点": f"{st_ext['max_score']:,}",
                 }
             )
 
@@ -841,12 +914,30 @@ elif page == "分析":
 
         st.subheader("半荘ごとの累計ポイント推移")
         trend_df = parse_cumulative_pt_trend(
-            all_data, players, session_id=None
+            all_data,
+            players,
+            session_id=selected_sid_for_trend,
+            allowed_game_ids=allowed_gids,
         )
         if not trend_df.empty and len(trend_df) > 1:
             st.line_chart(trend_df)
         else:
             st.caption("推移を表示するための半荘データがまだありません。")
+
+        st.divider()
+        st.subheader("対戦相性（同じ半荘でのポイント差：行 − 列）")
+        st.caption(
+            "プラスなら行のプレイヤーが列のプレイヤーより多くのptを獲得しています。"
+        )
+        diff_df, cnt_df = parse_head_to_head(
+            all_data, players, allowed_game_ids=allowed_gids
+        )
+        if not diff_df.empty and cnt_df.values.sum() > 0:
+            st.dataframe(diff_df, use_container_width=True)
+            with st.expander("同卓半荘数マトリクス", expanded=False):
+                st.dataframe(cnt_df, use_container_width=True)
+        else:
+            st.caption("相性データを表示するための半荘データがまだありません。")
 
     with main_tab_yaku:
         filter_options = {"全期間（通算）": None} | {
@@ -897,12 +988,28 @@ elif page == "分析":
                 all_data, player, session_id=filter_session_id
             )
             stats_dict = dict(stats)
+            total_w = max(win_details["total_wins"], 1)
 
             st.subheader(f"{player} のドラ獲得内訳")
             d1, d2, d3 = st.columns(3)
-            d1.metric("ドラ", f"{stats_dict.get('ドラ', 0)}枚")
-            d2.metric("赤ドラ", f"{stats_dict.get('赤ドラ', 0)}枚")
-            d3.metric("裏ドラ", f"{stats_dict.get('裏ドラ', 0)}枚")
+            d1.metric(
+                "ドラ",
+                f"{stats_dict.get('ドラ', 0)}枚",
+                delta=f"平均 {stats_dict.get('ドラ', 0) / total_w:.2f}枚/和了",
+                delta_color="off",
+            )
+            d2.metric(
+                "赤ドラ",
+                f"{stats_dict.get('赤ドラ', 0)}枚",
+                delta=f"平均 {stats_dict.get('赤ドラ', 0) / total_w:.2f}枚/和了",
+                delta_color="off",
+            )
+            d3.metric(
+                "裏ドラ",
+                f"{stats_dict.get('裏ドラ', 0)}枚",
+                delta=f"平均 {stats_dict.get('裏ドラ', 0) / total_w:.2f}枚/和了",
+                delta_color="off",
+            )
 
             st.subheader(f"{player} の役ランキング")
             if stats:
@@ -956,7 +1063,7 @@ elif page == "分析":
             st.download_button(
                 label="📥 全戦績データをExcelでダウンロード",
                 data=excel_bytes,
-                file_name=f"janpu_backup_{date.today()}.xlsx",
+                file_name=f"janpu_backup_{today_str}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 use_container_width=True,
             )

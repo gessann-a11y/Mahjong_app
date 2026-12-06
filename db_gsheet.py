@@ -1,9 +1,13 @@
 from datetime import datetime
 import io
+from zoneinfo import ZoneInfo
+
 import gspread
 from oauth2client.service_account import ServiceAccountCredentials
 import pandas as pd
 import streamlit as st
+
+JST = ZoneInfo("Asia/Tokyo")
 
 scope = [
     "https://spreadsheets.google.com/feeds",
@@ -33,6 +37,10 @@ TOBI_PENALTY = 10
 
 def init_db():
     pass
+
+
+def now_jst_str() -> str:
+    return datetime.now(JST).strftime("%Y-%m-%d %H:%M:%S")
 
 
 # ------------------------
@@ -106,11 +114,11 @@ def add_session_players(session_id, players):
         if len(r) >= 2 and r[0] and int(r[0]) != session_id:
             keep.append(r)
 
+    for p in players:
+        keep.append([session_id, p])
+
     session_players_ws.clear()
     session_players_ws.append_rows(keep)
-
-    if players:
-        session_players_ws.append_rows([[session_id, p] for p in players])
 
 
 def get_next_game_id():
@@ -197,7 +205,7 @@ def save_win(
         [
             win_id,
             player,
-            datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            now_jst_str(),
             win_type,
             loser_value,
             sid_value,
@@ -322,7 +330,7 @@ def parse_sessions(all_data):
     for r in rows[1:]:
         if len(r) >= 2 and r[0] and r[1]:
             result.append((int(r[0]), r[1]))
-    return sorted(result, key=lambda x: x[1], reverse=True)
+    return sorted(result, key=lambda x: (x[1], x[0]), reverse=True)
 
 
 def parse_session_players(all_data, session_id):
@@ -385,10 +393,42 @@ def parse_daily_total(all_data, session_id):
     return sorted(totals.items(), key=lambda x: x[1], reverse=True)
 
 
-def parse_daily_point_matrix(all_data, players):
+def get_filtered_game_ids(
+    all_data, session_id=None, recent_n_games=None, date_from=None, date_to=None
+):
+    game_rows = all_data.get("games", [])
+    session_rows = all_data.get("sessions", [])
+
+    sid_to_date = {
+        int(s[0]): s[1] for s in session_rows[1:] if len(s) >= 2 and s[0] and s[1]
+    }
+
+    ordered = []
+    for g in game_rows[1:]:
+        if len(g) >= 3 and g[0] and g[1]:
+            gid = int(g[0])
+            sid = int(g[1])
+            d_str = sid_to_date.get(sid, "")
+            if session_id is not None and sid != session_id:
+                continue
+            if date_from and d_str and d_str < date_from:
+                continue
+            if date_to and d_str and d_str > date_to:
+                continue
+            ordered.append((gid, sid, int(g[2]), d_str))
+
+    ordered.sort(key=lambda x: (x[3], x[1], x[2], x[0]))
+    if recent_n_games and recent_n_games > 0:
+        ordered = ordered[-recent_n_games:]
+    return [item[0] for item in ordered]
+
+
+def parse_daily_point_matrix(all_data, players, allowed_game_ids=None):
     session_rows = all_data.get("sessions", [])
     game_rows = all_data.get("games", [])
     result_rows = all_data.get("game_results", [])
+
+    allowed_set = set(allowed_game_ids) if allowed_game_ids is not None else None
 
     sessions_by_date = {}
     for s in session_rows[1:]:
@@ -400,7 +440,9 @@ def parse_daily_point_matrix(all_data, players):
     game_to_sid = {}
     for g in game_rows[1:]:
         if len(g) >= 2 and g[0] and g[1]:
-            game_to_sid[int(g[0])] = int(g[1])
+            gid = int(g[0])
+            if allowed_set is None or gid in allowed_set:
+                game_to_sid[gid] = int(g[1])
 
     pt_by_sid = {}
     for r in result_rows[1:]:
@@ -419,6 +461,8 @@ def parse_daily_point_matrix(all_data, players):
 
     for d_str in sorted_dates:
         sids = sessions_by_date[d_str]
+        if allowed_set is not None and not any(sid in pt_by_sid for sid in sids):
+            continue
         label = d_str if len(sids) == 1 else f"{d_str} (計{len(sids)}枠)"
         session_id_by_label[label] = sids
 
@@ -437,7 +481,6 @@ def parse_daily_point_matrix(all_data, players):
 
 
 def parse_games_detail_for_session_ids(all_data, session_ids):
-    """指定された session_id リストに紐づく半荘詳細表（縦：回戦、横：参加者、値：pt、最下行：合計）を返す"""
     sid_set = set(session_ids)
     game_rows = all_data.get("games", [])
     result_rows = all_data.get("game_results", [])
@@ -500,7 +543,9 @@ def parse_games_detail_for_session_ids(all_data, session_ids):
     return table
 
 
-def parse_recent_wins(all_data, limit=15, session_id=None):
+def parse_recent_wins(
+    all_data, limit=15, session_id=None, player=None, win_type=None
+):
     event_rows = all_data.get("win_events", [])
     yaku_rows = all_data.get("win_yaku", [])
 
@@ -515,22 +560,26 @@ def parse_recent_wins(all_data, limit=15, session_id=None):
         if len(r) < 2 or not r[0]:
             continue
         wid = str(r[0])
-        player = r[1]
+        w_player = r[1]
         ts = r[2] if len(r) >= 3 else ""
-        win_type = r[3] if len(r) >= 4 and r[3] else "ツモ"
+        w_type = r[3] if len(r) >= 4 and r[3] else "ツモ"
         loser = r[4] if len(r) >= 5 and r[4] else ""
         row_sid = r[5] if len(r) >= 6 and r[5] else ""
         hand_type = r[6] if len(r) >= 7 and r[6] else "門前"
 
         if session_id is not None and str(row_sid) != str(session_id):
             continue
+        if player and player != "全員" and w_player != player and loser != player:
+            continue
+        if win_type and win_type != "すべて" and w_type != win_type:
+            continue
 
         items.append(
             {
                 "win_id": wid,
-                "player": player,
+                "player": w_player,
                 "timestamp": ts,
-                "win_type": win_type,
+                "win_type": w_type,
                 "loser": loser,
                 "hand_type": hand_type,
                 "yaku_list": yaku_by_win.get(wid, []),
@@ -551,40 +600,113 @@ def _session_game_id_set(all_data, session_id):
     }
 
 
-def parse_player_stats(all_data, player, session_id=None):
+def parse_player_stats_extended(all_data, player, allowed_game_ids=None):
     rows = all_data.get("game_results", [])
-    target_gids = (
-        _session_game_id_set(all_data, session_id)
-        if session_id is not None
-        else None
-    )
+    allowed_set = set(allowed_game_ids) if allowed_game_ids is not None else None
+
+    # 半荘ごとの飛ばし元特定用
+    game_players = {}
+    for r in rows[1:]:
+        if len(r) >= 5 and r[0]:
+            gid = int(r[0])
+            if allowed_set is not None and gid not in allowed_set:
+                continue
+            game_players.setdefault(gid, []).append(
+                (r[1], float(r[2]), int(r[3]), float(r[4]))
+            )
 
     count = 0
     rank_sum = 0
-    first_count = 0
-    fourth_count = 0
-    total_pt = 0
+    rank_counts = {1: 0, 2: 0, 3: 0, 4: 0}
+    tobi_count = 0
+    tobashi_count = 0
+    total_pt = 0.0
+    max_pt = None
+    max_score = None
 
+    for gid, entries in game_players.items():
+        tobi_names = [p for p, sc, _, _ in entries if sc < 0]
+        top_player = min(entries, key=lambda x: x[2])[0] if entries else None
+
+        for p, sc, rk, pt in entries:
+            if p != player:
+                continue
+            count += 1
+            rank_sum += rk
+            rank_counts[rk] = rank_counts.get(rk, 0) + 1
+            total_pt += pt
+            if max_pt is None or pt > max_pt:
+                max_pt = pt
+            if max_score is None or sc > max_score:
+                max_score = sc
+            if sc < 0:
+                tobi_count += 1
+            if tobi_names and top_player == player:
+                tobashi_count += len(tobi_names)
+
+    avg_rank = (rank_sum / count) if count > 0 else 0.0
+    return {
+        "games": count,
+        "avg_rank": avg_rank,
+        "first_count": rank_counts.get(1, 0),
+        "second_count": rank_counts.get(2, 0),
+        "third_count": rank_counts.get(3, 0),
+        "fourth_count": rank_counts.get(4, 0),
+        "total_pt": total_pt,
+        "max_pt": max_pt if max_pt is not None else 0.0,
+        "max_score": int(max_score) if max_score is not None else 0,
+        "tobi_count": tobi_count,
+        "tobashi_count": tobashi_count,
+    }
+
+
+def parse_player_stats(all_data, player, session_id=None):
+    gids = (
+        list(_session_game_id_set(all_data, session_id))
+        if session_id is not None
+        else None
+    )
+    st_ext = parse_player_stats_extended(all_data, player, allowed_game_ids=gids)
+    return (
+        st_ext["games"],
+        st_ext["avg_rank"],
+        st_ext["first_count"],
+        st_ext["fourth_count"],
+        st_ext["total_pt"],
+    )
+
+
+def parse_head_to_head(all_data, players, allowed_game_ids=None):
+    rows = all_data.get("game_results", [])
+    allowed_set = set(allowed_game_ids) if allowed_game_ids is not None else None
+
+    by_game = {}
     for r in rows[1:]:
-        if len(r) < 5 or r[1] != player:
-            continue
-        if target_gids is not None and (not r[0] or int(r[0]) not in target_gids):
-            continue
+        if len(r) >= 5 and r[0]:
+            gid = int(r[0])
+            if allowed_set is not None and gid not in allowed_set:
+                continue
+            by_game.setdefault(gid, {})[r[1]] = float(r[4])
 
-        count += 1
-        rank = int(r[3])
-        pt = float(r[4])
+    pt_diff_matrix = {a: {b: 0.0 for b in players} for a in players}
+    match_cnt_matrix = {a: {b: 0 for b in players} for a in players}
 
-        rank_sum += rank
-        total_pt += pt
+    for gid, p_map in by_game.items():
+        present = [p for p in players if p in p_map]
+        for i, a in enumerate(present):
+            for b in present[i + 1 :]:
+                diff = p_map[a] - p_map[b]
+                pt_diff_matrix[a][b] += diff
+                pt_diff_matrix[b][a] -= diff
+                match_cnt_matrix[a][b] += 1
+                match_cnt_matrix[b][a] += 1
 
-        if rank == 1:
-            first_count += 1
-        if rank == 4:
-            fourth_count += 1
-
-    avg_rank = (rank_sum / count) if count > 0 else 0
-    return (count, avg_rank, first_count, fourth_count, total_pt)
+    diff_df = pd.DataFrame.from_dict(pt_diff_matrix, orient="index").round().astype(int)
+    cnt_df = pd.DataFrame.from_dict(match_cnt_matrix, orient="index").astype(int)
+    if not diff_df.empty:
+        diff_df.index.name = "基準 \\ 相手(pt差)"
+        cnt_df.index.name = "同卓半荘数"
+    return diff_df, cnt_df
 
 
 def parse_win_detail_stats(all_data, player, session_id=None):
@@ -692,11 +814,12 @@ def parse_deal_in_matrix(all_data, players, session_id=None):
     return df
 
 
-def parse_cumulative_pt_trend(all_data, players, session_id=None):
+def parse_cumulative_pt_trend(all_data, players, session_id=None, allowed_game_ids=None):
     game_rows = all_data.get("games", [])
     result_rows = all_data.get("game_results", [])
     session_rows = all_data.get("sessions", [])
 
+    allowed_set = set(allowed_game_ids) if allowed_game_ids is not None else None
     session_dates = {
         str(s[0]): s[1] for s in session_rows[1:] if len(s) >= 2 and s[0]
     }
@@ -706,6 +829,8 @@ def parse_cumulative_pt_trend(all_data, players, session_id=None):
         if len(g) >= 3 and g[0] and g[1]:
             gid = int(g[0])
             sid = int(g[1])
+            if allowed_set is not None and gid not in allowed_set:
+                continue
             if session_id is not None and sid != session_id:
                 continue
             d_str = session_dates.get(str(sid), "")
