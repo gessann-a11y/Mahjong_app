@@ -1,4 +1,5 @@
 from datetime import date
+import inspect
 import pandas as pd
 import streamlit as st
 
@@ -25,7 +26,7 @@ MENU_PAGES = [
 
 
 # ------------------------
-# キャッシュラッパー（通信待ち軽減）
+# キャッシュ・通知ヘルパー
 # ------------------------
 @st.cache_data(ttl=60)
 def cached_yaku_master():
@@ -66,6 +67,10 @@ def clear_all_caches():
     st.cache_data.clear()
 
 
+def set_flash(level, msg):
+    st.session_state.flash = (level, msg)
+
+
 def show_flash():
     if "flash" in st.session_state and st.session_state.flash:
         level, msg = st.session_state.flash
@@ -73,13 +78,26 @@ def show_flash():
             st.success(msg)
         elif level == "warning":
             st.warning(msg)
-        elif level == "info":
+        elif level == "error":
+            st.error(msg)
+        else:
             st.info(msg)
         st.session_state.flash = None
 
 
-def set_flash(level, msg):
-    st.session_state.flash = (level, msg)
+def call_save_win(player, selected, win_type="ツモ", loser=None):
+    """db_gsheet.save_win の引数定義に合わせて安全に呼び出す"""
+    sig = inspect.signature(save_win)
+    params = sig.parameters
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+    kwargs = {}
+    if has_var_kw or "win_type" in params:
+        kwargs["win_type"] = win_type
+    if has_var_kw or "loser" in params:
+        kwargs["loser"] = loser
+
+    return save_win(player, selected, **kwargs)
 
 
 yaku_df = cached_yaku_master()
@@ -142,7 +160,6 @@ elif page == "対局日管理":
 
     sessions = cached_sessions()
     if sessions:
-        # 日付とIDの対応（同日に複数セッションがあっても識別しやすく）
         session_options = {f"{d} (ID:{sid})": sid for sid, d in sessions}
         selected_label = st.selectbox("対局日を選択", list(session_options.keys()))
         session_id = session_options[selected_label]
@@ -193,39 +210,39 @@ elif page == "半荘登録":
 
     auto_last = st.checkbox("最後の1人を合計1000になるよう自動計算する", value=True)
 
-    # 初期値セット
     for p in players:
         key = f"score_100_{session_id}_{p}"
         if key not in st.session_state:
             st.session_state[key] = 250
 
     if auto_last:
-            first_three = players[:3]
-            last_one = players[3]
-            col1, col2 = st.columns(2)
-            for i, p in enumerate(first_three):
-                target_col = col1 if i % 2 == 0 else col2
-                with target_col:
-                    st.number_input(
-                        p,
-                        min_value=-200,
-                        max_value=2000,
-                        step=1,
-                        key=f"score_100_{session_id}_{p}",
-                    )
+        first_three = players[:3]
+        last_one = players[3]
+        col1, col2 = st.columns(2)
 
-            rem_100 = 1000 - sum(
-                st.session_state[f"score_100_{session_id}_{p}"] for p in first_three
-            )
-            st.session_state[f"score_100_{session_id}_{last_one}"] = rem_100
-
-            with col2:
-                st.metric(
-                    label=f"{last_one}（自動計算）",
-                    value=f"{rem_100}",
-                    delta=f"{rem_100 * 100:,} 点",
-                    delta_color="off",
+        for i, p in enumerate(first_three):
+            target_col = col1 if i % 2 == 0 else col2
+            with target_col:
+                st.number_input(
+                    p,
+                    min_value=-200,
+                    max_value=2000,
+                    step=1,
+                    key=f"score_100_{session_id}_{p}",
                 )
+
+        rem_100 = 1000 - sum(
+            st.session_state[f"score_100_{session_id}_{p}"] for p in first_three
+        )
+        st.session_state[f"score_100_{session_id}_{last_one}"] = rem_100
+
+        with col2:
+            st.metric(
+                label=f"{last_one}（自動計算）",
+                value=f"{rem_100}",
+                delta=f"{rem_100 * 100:,} 点",
+                delta_color="off",
+            )
     else:
         col1, col2 = st.columns(2)
         for i, p in enumerate(players):
@@ -239,7 +256,9 @@ elif page == "半荘登録":
                     key=f"score_100_{session_id}_{p}",
                 )
 
-    scores_100 = {p: st.session_state[f"score_100_{session_id}_{p}"] for p in players}
+    scores_100 = {
+        p: st.session_state[f"score_100_{session_id}_{p}"] for p in players
+    }
     scores = {p: v * 100 for p, v in scores_100.items()}
     total_100 = sum(scores_100.values())
     diff_100 = 1000 - total_100
@@ -276,7 +295,6 @@ elif page == "半荘登録":
                 default=members,
                 key=f"tie_order_{session_id}_{s}",
             )
-            # 選択漏れがあっても元の順で補完
             ordered_group = chosen_order + [m for m in members if m not in chosen_order]
             indices = sorted(rank_order.index(m) for m in members)
             for idx, m in zip(indices, ordered_group):
@@ -342,19 +360,35 @@ elif page == "和了登録":
     st.header("和了登録")
 
     special_yaku = ["役牌", "ドラ", "赤ドラ", "裏ドラ"]
-    players = cached_players()
+    all_players = cached_players()
 
-    if not players:
+    if not all_players:
         st.warning("先にプレイヤーを登録してください")
         st.stop()
+
+    # 対局日が登録されていれば、最新の対局日のメンバー（4人）を優先候補にする
+    sessions = cached_sessions()
+    session_players = []
+    if sessions:
+        latest_session_id = sessions[0][0]
+        session_players = cached_session_players(latest_session_id)
+
+    candidate_players = session_players if len(session_players) == 4 else all_players
 
     if "pending_win" not in st.session_state:
         st.session_state.pending_win = None
 
+    # --- 確認画面 ---
     if st.session_state.pending_win is not None:
         pending = st.session_state.pending_win
         st.warning("これでいいですか？内容を確認してください。")
-        st.markdown(f"**プレイヤー:** {pending['player']}")
+
+        st.markdown(f"**和了者:** {pending['player']}")
+        if pending["win_type"] == "ツモ":
+            st.markdown("**和了方法:** ツモ（自摸）")
+        else:
+            st.markdown(f"**和了方法:** ロン（放銃：**{pending['loser']}**）")
+
         st.markdown("**選んだ役:**")
         for yaku_name, cnt in pending["selected"].items():
             if yaku_name in special_yaku:
@@ -365,12 +399,18 @@ elif page == "和了登録":
         col_ok, col_back = st.columns(2)
         with col_ok:
             if st.button("はい、登録する", type="primary", use_container_width=True):
-                save_win(pending["player"], pending["selected"])
+                call_save_win(
+                    pending["player"],
+                    pending["selected"],
+                    win_type=pending["win_type"],
+                    loser=pending["loser"],
+                )
                 clear_all_caches()
-                # チェック状態をリセット
                 for k in list(st.session_state.keys()):
-                    if k.startswith("yaku_chk_") or k.startswith("yaku_cnt_"):
-                        st.session_state[k] = False if k.startswith("yaku_chk_") else 1
+                    if k.startswith("yaku_chk_"):
+                        st.session_state[k] = False
+                    elif k.startswith("yaku_cnt_"):
+                        st.session_state[k] = 1
                 st.session_state.pending_win = None
                 set_flash("success", "和了を登録しました！")
                 st.rerun()
@@ -379,13 +419,39 @@ elif page == "和了登録":
             if st.button("修正する", use_container_width=True):
                 st.session_state.pending_win = None
                 st.rerun()
+
+    # --- 入力画面 ---
     else:
-        player = st.selectbox("プレイヤー", players)
+        player = st.selectbox("和了したプレイヤー", candidate_players)
+
+        # デフォルトは「ツモ」
+        win_type = st.segmented_control(
+            "和了方法",
+            ["ツモ", "ロン"],
+            default="ツモ",
+        )
+        if not win_type:
+            win_type = "ツモ"
+
+        loser = None
+        if win_type == "ロン":
+            other_players = [p for p in candidate_players if p != player]
+            if not other_players:
+                st.error("放銃者を選択できる他のプレイヤーがいません")
+            else:
+                loser = st.segmented_control(
+                    "放銃したプレイヤー（残り3人）",
+                    other_players,
+                    default=other_players[0],
+                )
+                if not loser:
+                    loser = other_players[0]
+
+        st.divider()
         selected = {}
 
         categories = list(yaku_df["カテゴリ"].unique())
         for idx_cat, category in enumerate(categories):
-            # 最初のカテゴリは開いておき、残りは折りたたみでスクロールを軽減
             with st.expander(category, expanded=(idx_cat == 0)):
                 target = yaku_df[yaku_df["カテゴリ"] == category]
                 col1, col2 = st.columns(2)
@@ -408,16 +474,22 @@ elif page == "和了登録":
                             selected[name] = 1
 
         if selected:
-            st.caption("選択中：" + "、".join(
+            yaku_summary = "、".join(
                 f"{k}×{v}" if k in special_yaku else k for k, v in selected.items()
-            ))
+            )
+            detail_text = "ツモ" if win_type == "ツモ" else f"ロン（放銃：{loser}）"
+            st.info(f"【{player} / {detail_text}】 {yaku_summary}")
 
         if st.button("和了登録へ進む", type="primary", use_container_width=True):
             if not selected:
                 st.error("役を選択してください")
+            elif win_type == "ロン" and not loser:
+                st.error("放銃したプレイヤーを選択してください")
             else:
                 st.session_state.pending_win = {
                     "player": player,
+                    "win_type": win_type,
+                    "loser": loser,
                     "selected": selected,
                 }
                 st.rerun()
