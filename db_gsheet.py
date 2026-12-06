@@ -1,6 +1,8 @@
 from datetime import datetime
+import io
 import gspread
 from oauth2client.service_account import ServiceAccountCredentials
+import pandas as pd
 import streamlit as st
 
 scope = [
@@ -9,10 +11,8 @@ scope = [
     "https://www.googleapis.com/auth/drive",
 ]
 
-# google_key.json の代わりに Streamlit の Secrets から読み込む
 creds_dict = dict(st.secrets["gcp_service_account"])
 creds = ServiceAccountCredentials.from_json_keyfile_dict(creds_dict, scope)
-
 client = gspread.authorize(creds)
 
 book = client.open("麻雀戦績DB")
@@ -25,7 +25,7 @@ game_results_ws = book.worksheet("game_results")
 win_events_ws = book.worksheet("win_events")
 win_yaku_ws = book.worksheet("win_yaku")
 
-# ルール設定（必要に応じて変更）
+# ルール設定
 DEFAULT_UMA = [20, 10, -10, -20]
 RETURN_SCORE = 30000
 TOBI_PENALTY = 10
@@ -36,7 +36,43 @@ def init_db():
 
 
 # ------------------------
-# プレイヤー管理
+# 全シート一括取得（API制限対策）
+# ------------------------
+def fetch_all_sheets_data():
+    """全ワークシートの生データをまとめて1回ずつ取得して返す"""
+    return {
+        "players": players_ws.get_all_values(),
+        "sessions": sessions_ws.get_all_values(),
+        "session_players": session_players_ws.get_all_values(),
+        "games": games_ws.get_all_values(),
+        "game_results": game_results_ws.get_all_values(),
+        "win_events": win_events_ws.get_all_values(),
+        "win_yaku": win_yaku_ws.get_all_values(),
+    }
+
+
+def build_excel_backup(all_data):
+    """全シートのデータを1つのExcelファイル（バイナリ）にまとめる"""
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        for sheet_name, rows in all_data.items():
+            if rows:
+                header = rows[0]
+                body = rows[1:]
+                # 列数が揃っていない行があっても安全にDataFrame化
+                max_len = max(len(header), max((len(r) for r in body), default=0))
+                padded_header = header + [f"col_{i+1}" for i in range(len(header), max_len)]
+                padded_body = [r + [""] * (max_len - len(r)) for r in body]
+                df = pd.DataFrame(padded_body, columns=padded_header)
+            else:
+                df = pd.DataFrame()
+            df.to_excel(writer, sheet_name=sheet_name[:31], index=False)
+    output.seek(0)
+    return output.getvalue()
+
+
+# ------------------------
+# 書き込み・削除系（即時シート反映）
 # ------------------------
 def add_player(name):
     rows = players_ws.col_values(1)
@@ -44,14 +80,6 @@ def add_player(name):
         players_ws.append_row([name])
 
 
-def get_players():
-    rows = players_ws.get_all_values()
-    return [r[0] for r in rows[1:] if r and r[0]]
-
-
-# ------------------------
-# 対局日（セッション）管理
-# ------------------------
 def get_next_session_id():
     rows = sessions_ws.get_all_values()
     if len(rows) <= 1:
@@ -66,15 +94,6 @@ def create_session(play_date):
         if len(r) >= 2 and r[1] == play_date:
             return
     sessions_ws.append_row([get_next_session_id(), play_date])
-
-
-def get_sessions():
-    rows = sessions_ws.get_all_values()
-    result = []
-    for r in rows[1:]:
-        if len(r) >= 2 and r[0] and r[1]:
-            result.append((int(r[0]), r[1]))
-    return sorted(result, key=lambda x: x[1], reverse=True)
 
 
 def add_session_players(session_id, players):
@@ -93,18 +112,6 @@ def add_session_players(session_id, players):
         session_players_ws.append_rows([[session_id, p] for p in players])
 
 
-def get_session_players(session_id):
-    rows = session_players_ws.get_all_values()
-    return [
-        r[1]
-        for r in rows[1:]
-        if len(r) >= 2 and r[0] and int(r[0]) == session_id
-    ]
-
-
-# ------------------------
-# 半荘管理・ポイント計算
-# ------------------------
 def get_next_game_id():
     rows = games_ws.get_all_values()
     if len(rows) <= 1:
@@ -126,6 +133,15 @@ def create_game(session_id):
 
 def save_game_result(game_id, player_name, score, rank, point):
     game_results_ws.append_row([game_id, player_name, score, rank, point])
+
+
+def save_game_results_batch(game_id, results):
+    """4人分の半荘結果を1回のAPI呼び出しで一括保存"""
+    rows = [
+        [game_id, row["player"], row["score"], row["rank"], row["point"]]
+        for row in results
+    ]
+    game_results_ws.append_rows(rows)
 
 
 def delete_game(game_id):
@@ -154,6 +170,65 @@ def delete_game(game_id):
         game_results_ws.append_rows([r_header] + r_keep)
 
 
+def get_next_win_id():
+    rows = win_events_ws.get_all_values()
+    if len(rows) <= 1:
+        return 1
+    ids = [int(r[0]) for r in rows[1:] if r and r[0].isdigit()]
+    return (max(ids) + 1) if ids else 1
+
+
+def save_win(
+    player,
+    yaku_data,
+    win_type="ツモ",
+    loser=None,
+    session_id=None,
+    hand_type="門前",
+):
+    win_id = get_next_win_id()
+    loser_value = loser if (win_type == "ロン" and loser) else ""
+    sid_value = session_id if session_id is not None else ""
+    hand_value = hand_type if hand_type in ("門前", "鳴き") else "門前"
+
+    # 列構成: [id, player_name, created_at, win_type, loser, session_id, hand_type]
+    win_events_ws.append_row(
+        [
+            win_id,
+            player,
+            datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            win_type,
+            loser_value,
+            sid_value,
+            hand_value,
+        ]
+    )
+
+    if yaku_data:
+        win_yaku_ws.append_rows([[win_id, yaku, cnt] for yaku, cnt in yaku_data.items()])
+
+
+def delete_win(win_id):
+    target_id = str(win_id)
+
+    e_rows = win_events_ws.get_all_values()
+    if e_rows:
+        e_header = e_rows[0]
+        e_keep = [r for r in e_rows[1:] if not (r and str(r[0]) == target_id)]
+        win_events_ws.clear()
+        win_events_ws.append_rows([e_header] + e_keep)
+
+    y_rows = win_yaku_ws.get_all_values()
+    if y_rows:
+        y_header = y_rows[0]
+        y_keep = [r for r in y_rows[1:] if not (r and str(r[0]) == target_id)]
+        win_yaku_ws.clear()
+        win_yaku_ws.append_rows([y_header] + y_keep)
+
+
+# ------------------------
+# ポイント計算ロジック
+# ------------------------
 def mahjong_round(value):
     if value >= 0:
         integer = int(value)
@@ -230,8 +305,34 @@ def calc_points(scores, rank_order=None, attacker=None, uma=None):
     return results
 
 
-def get_games(session_id):
-    rows = games_ws.get_all_values()
+# ------------------------
+# メモリ上データからの高速抽出・分析関数
+# ------------------------
+def parse_players(all_data):
+    rows = all_data.get("players", [])
+    return [r[0] for r in rows[1:] if r and r[0]]
+
+
+def parse_sessions(all_data):
+    rows = all_data.get("sessions", [])
+    result = []
+    for r in rows[1:]:
+        if len(r) >= 2 and r[0] and r[1]:
+            result.append((int(r[0]), r[1]))
+    return sorted(result, key=lambda x: x[1], reverse=True)
+
+
+def parse_session_players(all_data, session_id):
+    rows = all_data.get("session_players", [])
+    return [
+        r[1]
+        for r in rows[1:]
+        if len(r) >= 2 and r[0] and int(r[0]) == session_id
+    ]
+
+
+def parse_games(all_data, session_id):
+    rows = all_data.get("games", [])
     result = []
     for r in rows[1:]:
         if len(r) >= 3 and r[0] and r[1] and r[2] and int(r[1]) == session_id:
@@ -239,9 +340,9 @@ def get_games(session_id):
     return sorted(result, key=lambda x: x[1])
 
 
-def get_session_results(session_id):
-    game_rows = games_ws.get_all_values()
-    result_rows = game_results_ws.get_all_values()
+def parse_session_results(all_data, session_id):
+    game_rows = all_data.get("games", [])
+    result_rows = all_data.get("game_results", [])
 
     session_game_round = {
         int(g[0]): int(g[2])
@@ -259,9 +360,9 @@ def get_session_results(session_id):
     return sorted(results, key=lambda x: x[0])
 
 
-def get_daily_total(session_id):
-    game_rows = games_ws.get_all_values()
-    result_rows = game_results_ws.get_all_values()
+def parse_daily_total(all_data, session_id):
+    game_rows = all_data.get("games", [])
+    result_rows = all_data.get("game_results", [])
 
     game_ids = {
         int(g[0])
@@ -281,59 +382,9 @@ def get_daily_total(session_id):
     return sorted(totals.items(), key=lambda x: x[1], reverse=True)
 
 
-# ------------------------
-# 和了管理
-# ------------------------
-def get_next_win_id():
-    rows = win_events_ws.get_all_values()
-    if len(rows) <= 1:
-        return 1
-    ids = [int(r[0]) for r in rows[1:] if r and r[0].isdigit()]
-    return (max(ids) + 1) if ids else 1
-
-
-def save_win(player, yaku_data, win_type="ツモ", loser=None, session_id=None):
-    win_id = get_next_win_id()
-    loser_value = loser if (win_type == "ロン" and loser) else ""
-    sid_value = session_id if session_id is not None else ""
-
-    # 列構成: [win_id, player, timestamp, win_type, loser, session_id]
-    win_events_ws.append_row(
-        [
-            win_id,
-            player,
-            datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            win_type,
-            loser_value,
-            sid_value,
-        ]
-    )
-
-    if yaku_data:
-        win_yaku_ws.append_rows([[win_id, yaku, cnt] for yaku, cnt in yaku_data.items()])
-
-
-def delete_win(win_id):
-    target_id = str(win_id)
-
-    e_rows = win_events_ws.get_all_values()
-    if e_rows:
-        e_header = e_rows[0]
-        e_keep = [r for r in e_rows[1:] if not (r and str(r[0]) == target_id)]
-        win_events_ws.clear()
-        win_events_ws.append_rows([e_header] + e_keep)
-
-    y_rows = win_yaku_ws.get_all_values()
-    if y_rows:
-        y_header = y_rows[0]
-        y_keep = [r for r in y_rows[1:] if not (r and str(r[0]) == target_id)]
-        win_yaku_ws.clear()
-        win_yaku_ws.append_rows([y_header] + y_keep)
-
-
-def get_recent_wins(limit=15, session_id=None):
-    event_rows = win_events_ws.get_all_values()
-    yaku_rows = win_yaku_ws.get_all_values()
+def parse_recent_wins(all_data, limit=15, session_id=None):
+    event_rows = all_data.get("win_events", [])
+    yaku_rows = all_data.get("win_yaku", [])
 
     yaku_by_win = {}
     for r in yaku_rows[1:]:
@@ -351,6 +402,7 @@ def get_recent_wins(limit=15, session_id=None):
         win_type = r[3] if len(r) >= 4 and r[3] else "ツモ"
         loser = r[4] if len(r) >= 5 and r[4] else ""
         row_sid = r[5] if len(r) >= 6 and r[5] else ""
+        hand_type = r[6] if len(r) >= 7 and r[6] else "門前"
 
         if session_id is not None and str(row_sid) != str(session_id):
             continue
@@ -362,6 +414,7 @@ def get_recent_wins(limit=15, session_id=None):
                 "timestamp": ts,
                 "win_type": win_type,
                 "loser": loser,
+                "hand_type": hand_type,
                 "yaku_list": yaku_by_win.get(wid, []),
             }
         )
@@ -371,35 +424,8 @@ def get_recent_wins(limit=15, session_id=None):
     return items
 
 
-def get_total_wins(player, session_id=None):
-    rows = win_events_ws.get_all_values()
-    game_rows = games_ws.get_all_values() if session_id is not None else []
-    session_game_ids = (
-        {
-            str(g[0])
-            for g in game_rows[1:]
-            if len(g) >= 2 and g[0] and g[1] and int(g[1]) == session_id
-        }
-        if session_id is not None
-        else None
-    )
-
-    count = 0
-    for r in rows[1:]:
-        if len(r) >= 2 and r[1] == player:
-            if session_id is not None:
-                row_sid = r[5] if len(r) >= 6 else ""
-                if str(row_sid) != str(session_id):
-                    continue
-            count += 1
-    return count
-
-
-# ------------------------
-# 分析・集計
-# ------------------------
-def _get_session_game_id_set(session_id):
-    game_rows = games_ws.get_all_values()
+def _session_game_id_set(all_data, session_id):
+    game_rows = all_data.get("games", [])
     return {
         int(g[0])
         for g in game_rows[1:]
@@ -407,9 +433,9 @@ def _get_session_game_id_set(session_id):
     }
 
 
-def get_player_stats(player, session_id=None):
-    rows = game_results_ws.get_all_values()
-    target_gids = _get_session_game_id_set(session_id) if session_id is not None else None
+def parse_player_stats(all_data, player, session_id=None):
+    rows = all_data.get("game_results", [])
+    target_gids = _session_game_id_set(all_data, session_id) if session_id is not None else None
 
     count = 0
     rank_sum = 0
@@ -439,12 +465,14 @@ def get_player_stats(player, session_id=None):
     return (count, avg_rank, first_count, fourth_count, total_pt)
 
 
-def get_win_detail_stats(player, session_id=None):
-    """ツモ/ロン内訳、放銃回数、放銃相手内訳を返す"""
-    event_rows = win_events_ws.get_all_values()
+def parse_win_detail_stats(all_data, player, session_id=None):
+    """ツモ/ロン内訳、門前/鳴き内訳、放銃回数、放銃相手内訳を返す"""
+    event_rows = all_data.get("win_events", [])
 
     tsumo_count = 0
     ron_count = 0
+    menzen_count = 0
+    furo_count = 0
     deal_in_count = 0
     deal_in_by_winner = {}
 
@@ -459,6 +487,7 @@ def get_win_detail_stats(player, session_id=None):
         winner = r[1]
         win_type = r[3] if len(r) >= 4 and r[3] else "ツモ"
         loser = r[4] if len(r) >= 5 and r[4] else ""
+        hand_type = r[6] if len(r) >= 7 and r[6] else "門前"
 
         if winner == player:
             if win_type == "ロン":
@@ -466,18 +495,27 @@ def get_win_detail_stats(player, session_id=None):
             else:
                 tsumo_count += 1
 
+            if hand_type == "鳴き":
+                furo_count += 1
+            else:
+                menzen_count += 1
+
         if win_type == "ロン" and loser == player:
             deal_in_count += 1
             deal_in_by_winner[winner] = deal_in_by_winner.get(winner, 0) + 1
 
     total_wins = tsumo_count + ron_count
     tsumo_rate = (tsumo_count / total_wins * 100) if total_wins > 0 else 0.0
+    furo_rate = (furo_count / total_wins * 100) if total_wins > 0 else 0.0
 
     return {
         "total_wins": total_wins,
         "tsumo_count": tsumo_count,
         "ron_count": ron_count,
         "tsumo_rate": tsumo_rate,
+        "menzen_count": menzen_count,
+        "furo_count": furo_count,
+        "furo_rate": furo_rate,
         "deal_in_count": deal_in_count,
         "deal_in_by_winner": sorted(
             deal_in_by_winner.items(), key=lambda x: x[1], reverse=True
@@ -485,9 +523,9 @@ def get_win_detail_stats(player, session_id=None):
     }
 
 
-def get_yaku_stats(player, session_id=None):
-    event_rows = win_events_ws.get_all_values()
-    yaku_rows = win_yaku_ws.get_all_values()
+def parse_yaku_stats(all_data, player, session_id=None):
+    event_rows = all_data.get("win_events", [])
+    yaku_rows = all_data.get("win_yaku", [])
 
     target_ids = set()
     for r in event_rows[1:]:
@@ -507,15 +545,15 @@ def get_yaku_stats(player, session_id=None):
     return sorted(result.items(), key=lambda x: x[1], reverse=True)
 
 
-def get_game_history(player, session_id=None, limit=20):
-    rows = game_results_ws.get_all_values()
-    game_rows = games_ws.get_all_values()
-    session_rows = sessions_ws.get_all_values()
+def parse_game_history(all_data, player, session_id=None, limit=20):
+    rows = all_data.get("game_results", [])
+    game_rows = all_data.get("games", [])
+    session_rows = all_data.get("sessions", [])
 
-    game_meta = {}
     session_dates = {
         str(s[0]): s[1] for s in session_rows[1:] if len(s) >= 2 and s[0]
     }
+    game_meta = {}
     for g in game_rows[1:]:
         if len(g) >= 3 and g[0]:
             sid = str(g[1])
@@ -536,3 +574,81 @@ def get_game_history(player, session_id=None, limit=20):
             break
 
     return result
+
+
+def parse_deal_in_matrix(all_data, players, session_id=None):
+    """放銃相性マトリクス（行：放銃者、列：和了者、値：回数）を生成"""
+    event_rows = all_data.get("win_events", [])
+    matrix = {loser: {winner: 0 for winner in players} for loser in players}
+
+    for r in event_rows[1:]:
+        if len(r) < 5:
+            continue
+        if session_id is not None:
+            row_sid = r[5] if len(r) >= 6 else ""
+            if str(row_sid) != str(session_id):
+                continue
+
+        winner = r[1]
+        win_type = r[3] if r[3] else "ツモ"
+        loser = r[4] if r[4] else ""
+
+        if win_type == "ロン" and loser in matrix and winner in matrix[loser]:
+            matrix[loser][winner] += 1
+
+    df = pd.DataFrame.from_dict(matrix, orient="index")
+    if not df.empty:
+        df.index.name = "放銃者 \\ 和了者"
+        df["放銃合計"] = df.sum(axis=1)
+    return df
+
+
+def parse_cumulative_pt_trend(all_data, players, session_id=None):
+    """半荘ごとの累計ポイント推移DataFrame（折れ線グラフ用）を生成"""
+    game_rows = all_data.get("games", [])
+    result_rows = all_data.get("game_results", [])
+    session_rows = all_data.get("sessions", [])
+
+    session_dates = {
+        str(s[0]): s[1] for s in session_rows[1:] if len(s) >= 2 and s[0]
+    }
+
+    # game_id 順に並べ替え
+    ordered_games = []
+    for g in game_rows[1:]:
+        if len(g) >= 3 and g[0] and g[1]:
+            gid = int(g[0])
+            sid = int(g[1])
+            if session_id is not None and sid != session_id:
+                continue
+            d_str = session_dates.get(str(sid), "")
+            ordered_games.append((gid, f"#{gid} ({d_str} {g[2]}R)"))
+
+    ordered_games.sort(key=lambda x: x[0])
+    if not ordered_games:
+        return pd.DataFrame()
+
+    # game_id ごとの各プレイヤーpt
+    pt_by_game = {}
+    for r in result_rows[1:]:
+        if len(r) >= 5 and r[0]:
+            gid = int(r[0])
+            pt_by_game.setdefault(gid, {})[r[1]] = float(r[4])
+
+    running = {p: 0.0 for p in players}
+    records = []
+    labels = []
+
+    # 開始点（0pt）
+    labels.append("開始")
+    records.append(dict(running))
+
+    for gid, label in ordered_games:
+        game_pts = pt_by_game.get(gid, {})
+        for p in players:
+            running[p] += game_pts.get(p, 0.0)
+        labels.append(label)
+        records.append(dict(running))
+
+    df = pd.DataFrame(records, index=labels)
+    return df
