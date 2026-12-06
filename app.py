@@ -666,22 +666,25 @@ elif page == "分析":
             if selected_rows:
                 row_idx = selected_rows[0]
                 clicked_label = matrix_df.index[row_idx]
-                target_sids = session_id_by_label.get(clicked_label, [])
+                target_sids = session_id_by_label.get(clicked_label)
 
-                st.divider()
-                st.subheader(f"📋 {clicked_label} の半荘詳細")
-                detail_rows = parse_games_detail_for_session_ids(
-                    all_data, target_sids
-                )
-                if detail_rows:
-                    detail_df = pd.DataFrame(detail_rows)[
-                        ["回戦", "順位", "プレイヤー", "素点", "pt"]
-                    ]
-                    st.dataframe(
-                        detail_df, hide_index=True, use_container_width=True
+                if target_sids:
+                    st.divider()
+                    st.subheader(f"📋 {clicked_label} の半荘詳細")
+                    detail_rows = parse_games_detail_for_session_ids(
+                        all_data, target_sids
                     )
+                    if detail_rows:
+                        detail_df = pd.DataFrame(detail_rows)[
+                            ["回戦", "順位", "プレイヤー", "素点", "pt"]
+                        ]
+                        st.dataframe(
+                            detail_df, hide_index=True, use_container_width=True
+                        )
+                    else:
+                        st.caption("この日の半荘データがありません。")
                 else:
-                    st.caption("この日の半荘データがありません。")
+                    st.caption("「合計」行が選択されています。詳細を見たい対戦日の行をクリックしてください。")
         else:
             st.caption("対戦結果データがまだありません。")
 

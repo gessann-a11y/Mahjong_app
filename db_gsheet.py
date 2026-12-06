@@ -443,8 +443,8 @@ def parse_daily_point_matrix(all_data, players):
         return pd.DataFrame(), session_id_by_label
 
     df = pd.DataFrame(records).set_index("対戦日")
+    df.loc["合計"] = df.sum().round().astype(int)
     return df, session_id_by_label
-
 
 def parse_games_detail_for_session_ids(all_data, session_ids):
     """指定された session_id リストに紐づく半荘ごとの詳細（回戦・順位・プレイヤー・素点・pt）を返す"""
