@@ -447,7 +447,7 @@ def parse_daily_point_matrix(all_data, players):
     return df, session_id_by_label
 
 def parse_games_detail_for_session_ids(all_data, session_ids):
-    """指定された session_id リストに紐づく半荘ごとの詳細（回戦・順位・プレイヤー・素点・pt）を返す"""
+    """指定された session_id リストに紐づく半荘詳細表（縦：回戦、横：4人、値：pt、最下行：合計）を返す"""
     sid_set = set(session_ids)
     game_rows = all_data.get("games", [])
     result_rows = all_data.get("game_results", [])
@@ -460,26 +460,43 @@ def parse_games_detail_for_session_ids(all_data, session_ids):
             if sid in sid_set:
                 game_info[int(g[0])] = (sid, int(g[2]))
 
-    rows_out = []
+    if not game_info:
+        return pd.DataFrame()
+
+    # 同日に複数枠がある場合でも通しの回戦ラベルになるようソート
+    sorted_gids = sorted(game_info.keys(), key=lambda gid: (game_info[gid][0], game_info[gid][1]))
+    gid_to_label = {}
+    multi_session = len(sid_set) > 1
+    for gid in sorted_gids:
+        sid, round_no = game_info[gid]
+        gid_to_label[gid] = f"枠{sid}-{round_no}回戦" if multi_session else f"{round_no}回戦"
+
+    records = []
+    player_order = []
     for r in result_rows[1:]:
         if len(r) >= 5 and r[0]:
             gid = int(r[0])
-            if gid in game_info:
-                sid, round_no = game_info[gid]
-                rows_out.append(
+            if gid in gid_to_label:
+                p = r[1]
+                if p not in player_order:
+                    player_order.append(p)
+                records.append(
                     {
-                        "session_id": sid,
-                        "回戦": f"{round_no}回戦",
-                        "round_num": round_no,
-                        "順位": int(r[3]),
-                        "プレイヤー": r[1],
-                        "素点": int(float(r[2])),
+                        "回戦": gid_to_label[gid],
+                        "プレイヤー": p,
                         "pt": round(float(r[4])),
                     }
                 )
 
-    rows_out.sort(key=lambda x: (x["session_id"], x["round_num"], x["順位"]))
-    return rows_out
+    if not records:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(records)
+    ordered_labels = [gid_to_label[gid] for gid in sorted_gids if gid in {int(r[0]) for r in result_rows[1:] if len(r) >= 5 and r[0]}]
+    table = df.pivot(index="回戦", columns="プレイヤー", values="pt").fillna(0)
+    table = table.reindex(index=ordered_labels, columns=player_order).astype(int)
+    table.loc["合計"] = table.sum().astype(int)
+    return table
 
 
 def parse_recent_wins(all_data, limit=15, session_id=None):

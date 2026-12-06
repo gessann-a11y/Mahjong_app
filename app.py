@@ -670,17 +670,12 @@ elif page == "分析":
 
                 if target_sids:
                     st.divider()
-                    st.subheader(f"📋 {clicked_label} の半荘詳細")
-                    detail_rows = parse_games_detail_for_session_ids(
+                    st.subheader(f"📋 {clicked_label} の半荘詳細（pt）")
+                    detail_df = parse_games_detail_for_session_ids(
                         all_data, target_sids
                     )
-                    if detail_rows:
-                        detail_df = pd.DataFrame(detail_rows)[
-                            ["回戦", "順位", "プレイヤー", "素点", "pt"]
-                        ]
-                        st.dataframe(
-                            detail_df, hide_index=True, use_container_width=True
-                        )
+                    if not detail_df.empty:
+                        st.dataframe(detail_df, use_container_width=True)
                     else:
                         st.caption("この日の半荘データがありません。")
                 else:
