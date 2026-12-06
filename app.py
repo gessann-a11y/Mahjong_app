@@ -1,6 +1,6 @@
 import streamlit as st
 
-from db import *
+from db_gsheet import *
 from master_loader import load_yaku_master
 
 from datetime import date
