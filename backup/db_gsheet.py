@@ -39,7 +39,6 @@ def init_db():
 # 全シート一括取得（API制限対策）
 # ------------------------
 def fetch_all_sheets_data():
-    """全ワークシートの生データをまとめて1回ずつ取得して返す"""
     return {
         "players": players_ws.get_all_values(),
         "sessions": sessions_ws.get_all_values(),
@@ -52,16 +51,18 @@ def fetch_all_sheets_data():
 
 
 def build_excel_backup(all_data):
-    """全シートのデータを1つのExcelファイル（バイナリ）にまとめる"""
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         for sheet_name, rows in all_data.items():
             if rows:
                 header = rows[0]
                 body = rows[1:]
-                # 列数が揃っていない行があっても安全にDataFrame化
-                max_len = max(len(header), max((len(r) for r in body), default=0))
-                padded_header = header + [f"col_{i+1}" for i in range(len(header), max_len)]
+                max_len = max(
+                    len(header), max((len(r) for r in body), default=0)
+                )
+                padded_header = header + [
+                    f"col_{i+1}" for i in range(len(header), max_len)
+                ]
                 padded_body = [r + [""] * (max_len - len(r)) for r in body]
                 df = pd.DataFrame(padded_body, columns=padded_header)
             else:
@@ -72,7 +73,7 @@ def build_excel_backup(all_data):
 
 
 # ------------------------
-# 書き込み・削除系（即時シート反映）
+# 書き込み・削除系
 # ------------------------
 def add_player(name):
     rows = players_ws.col_values(1)
@@ -124,19 +125,20 @@ def create_game(session_id):
     rows = games_ws.get_all_values()
     game_id = get_next_game_id()
     round_no = (
-        len([r for r in rows[1:] if len(r) >= 2 and r[1] and int(r[1]) == session_id])
+        len(
+            [
+                r
+                for r in rows[1:]
+                if len(r) >= 2 and r[1] and int(r[1]) == session_id
+            ]
+        )
         + 1
     )
     games_ws.append_row([game_id, session_id, round_no])
     return game_id, round_no
 
 
-def save_game_result(game_id, player_name, score, rank, point):
-    game_results_ws.append_row([game_id, player_name, score, rank, point])
-
-
 def save_game_results_batch(game_id, results):
-    """4人分の半荘結果を1回のAPI呼び出しで一括保存"""
     rows = [
         [game_id, row["player"], row["score"], row["rank"], row["point"]]
         for row in results
@@ -191,7 +193,6 @@ def save_win(
     sid_value = session_id if session_id is not None else ""
     hand_value = hand_type if hand_type in ("門前", "鳴き") else "門前"
 
-    # 列構成: [id, player_name, created_at, win_type, loser, session_id, hand_type]
     win_events_ws.append_row(
         [
             win_id,
@@ -205,7 +206,9 @@ def save_win(
     )
 
     if yaku_data:
-        win_yaku_ws.append_rows([[win_id, yaku, cnt] for yaku, cnt in yaku_data.items()])
+        win_yaku_ws.append_rows(
+            [[win_id, yaku, cnt] for yaku, cnt in yaku_data.items()]
+        )
 
 
 def delete_win(win_id):
@@ -306,7 +309,7 @@ def calc_points(scores, rank_order=None, attacker=None, uma=None):
 
 
 # ------------------------
-# メモリ上データからの高速抽出・分析関数
+# メモリ上データからの抽出・分析関数
 # ------------------------
 def parse_players(all_data):
     rows = all_data.get("players", [])
@@ -382,6 +385,121 @@ def parse_daily_total(all_data, session_id):
     return sorted(totals.items(), key=lambda x: x[1], reverse=True)
 
 
+def parse_daily_point_matrix(all_data, players):
+    session_rows = all_data.get("sessions", [])
+    game_rows = all_data.get("games", [])
+    result_rows = all_data.get("game_results", [])
+
+    sessions_by_date = {}
+    for s in session_rows[1:]:
+        if len(s) >= 2 and s[0] and s[1]:
+            sid = int(s[0])
+            d_str = s[1]
+            sessions_by_date.setdefault(d_str, []).append(sid)
+
+    game_to_sid = {}
+    for g in game_rows[1:]:
+        if len(g) >= 2 and g[0] and g[1]:
+            game_to_sid[int(g[0])] = int(g[1])
+
+    pt_by_sid = {}
+    for r in result_rows[1:]:
+        if len(r) >= 5 and r[0]:
+            gid = int(r[0])
+            sid = game_to_sid.get(gid)
+            if sid is not None:
+                p = r[1]
+                pt = float(r[4])
+                pt_by_sid.setdefault(sid, {})
+                pt_by_sid[sid][p] = pt_by_sid[sid].get(p, 0.0) + pt
+
+    sorted_dates = sorted(sessions_by_date.keys(), reverse=True)
+    records = []
+    session_id_by_label = {}
+
+    for d_str in sorted_dates:
+        sids = sessions_by_date[d_str]
+        label = d_str if len(sids) == 1 else f"{d_str} (計{len(sids)}枠)"
+        session_id_by_label[label] = sids
+
+        row_dict = {"対戦日": label}
+        for p in players:
+            val = sum(pt_by_sid.get(sid, {}).get(p, 0.0) for sid in sids)
+            row_dict[p] = round(val)
+        records.append(row_dict)
+
+    if not records:
+        return pd.DataFrame(), session_id_by_label
+
+    df = pd.DataFrame(records).set_index("対戦日")
+    df.loc["合計"] = df.sum().round().astype(int)
+    return df, session_id_by_label
+
+
+def parse_games_detail_for_session_ids(all_data, session_ids):
+    """指定された session_id リストに紐づく半荘詳細表（縦：回戦、横：参加者、値：pt、最下行：合計）を返す"""
+    sid_set = set(session_ids)
+    game_rows = all_data.get("games", [])
+    result_rows = all_data.get("game_results", [])
+
+    game_info = {}
+    for g in game_rows[1:]:
+        if len(g) >= 3 and g[0] and g[1] and g[2]:
+            sid = int(g[1])
+            if sid in sid_set:
+                game_info[int(g[0])] = (sid, int(g[2]))
+
+    if not game_info:
+        return pd.DataFrame()
+
+    sorted_gids = sorted(
+        game_info.keys(), key=lambda gid: (game_info[gid][0], game_info[gid][1])
+    )
+    gid_to_label = {}
+    multi_session = len(sid_set) > 1
+    for gid in sorted_gids:
+        sid, round_no = game_info[gid]
+        gid_to_label[gid] = (
+            f"枠{sid}-{round_no}回戦" if multi_session else f"{round_no}回戦"
+        )
+
+    records = []
+    player_order = []
+    for r in result_rows[1:]:
+        if len(r) >= 5 and r[0]:
+            gid = int(r[0])
+            if gid in gid_to_label:
+                p = r[1]
+                if p not in player_order:
+                    player_order.append(p)
+                records.append(
+                    {
+                        "回戦": gid_to_label[gid],
+                        "プレイヤー": p,
+                        "pt": round(float(r[4])),
+                    }
+                )
+
+    if not records:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(records)
+    ordered_labels = [
+        gid_to_label[gid]
+        for gid in sorted_gids
+        if gid
+        in {
+            int(r[0])
+            for r in result_rows[1:]
+            if len(r) >= 5 and r[0]
+        }
+    ]
+    table = df.pivot(index="回戦", columns="プレイヤー", values="pt").fillna(0)
+    table = table.reindex(index=ordered_labels, columns=player_order).astype(int)
+    table.loc["合計"] = table.sum().astype(int)
+    return table
+
+
 def parse_recent_wins(all_data, limit=15, session_id=None):
     event_rows = all_data.get("win_events", [])
     yaku_rows = all_data.get("win_yaku", [])
@@ -435,7 +553,11 @@ def _session_game_id_set(all_data, session_id):
 
 def parse_player_stats(all_data, player, session_id=None):
     rows = all_data.get("game_results", [])
-    target_gids = _session_game_id_set(all_data, session_id) if session_id is not None else None
+    target_gids = (
+        _session_game_id_set(all_data, session_id)
+        if session_id is not None
+        else None
+    )
 
     count = 0
     rank_sum = 0
@@ -466,7 +588,6 @@ def parse_player_stats(all_data, player, session_id=None):
 
 
 def parse_win_detail_stats(all_data, player, session_id=None):
-    """ツモ/ロン内訳、門前/鳴き内訳、放銃回数、放銃相手内訳を返す"""
     event_rows = all_data.get("win_events", [])
 
     tsumo_count = 0
@@ -545,39 +666,7 @@ def parse_yaku_stats(all_data, player, session_id=None):
     return sorted(result.items(), key=lambda x: x[1], reverse=True)
 
 
-def parse_game_history(all_data, player, session_id=None, limit=20):
-    rows = all_data.get("game_results", [])
-    game_rows = all_data.get("games", [])
-    session_rows = all_data.get("sessions", [])
-
-    session_dates = {
-        str(s[0]): s[1] for s in session_rows[1:] if len(s) >= 2 and s[0]
-    }
-    game_meta = {}
-    for g in game_rows[1:]:
-        if len(g) >= 3 and g[0]:
-            sid = str(g[1])
-            d_str = session_dates.get(sid, "")
-            game_meta[int(g[0])] = (int(sid), f"{d_str} {g[2]}回戦".strip())
-
-    result = []
-    for r in reversed(rows[1:]):
-        if len(r) < 5 or r[1] != player or not r[0]:
-            continue
-        gid = int(r[0])
-        sid, label = game_meta.get(gid, (None, f"対局#{gid}"))
-        if session_id is not None and sid != session_id:
-            continue
-
-        result.append((label, int(r[2]), int(r[3]), float(r[4])))
-        if len(result) >= limit:
-            break
-
-    return result
-
-
 def parse_deal_in_matrix(all_data, players, session_id=None):
-    """放銃相性マトリクス（行：放銃者、列：和了者、値：回数）を生成"""
     event_rows = all_data.get("win_events", [])
     matrix = {loser: {winner: 0 for winner in players} for loser in players}
 
@@ -604,7 +693,6 @@ def parse_deal_in_matrix(all_data, players, session_id=None):
 
 
 def parse_cumulative_pt_trend(all_data, players, session_id=None):
-    """半荘ごとの累計ポイント推移DataFrame（折れ線グラフ用）を生成"""
     game_rows = all_data.get("games", [])
     result_rows = all_data.get("game_results", [])
     session_rows = all_data.get("sessions", [])
@@ -613,7 +701,6 @@ def parse_cumulative_pt_trend(all_data, players, session_id=None):
         str(s[0]): s[1] for s in session_rows[1:] if len(s) >= 2 and s[0]
     }
 
-    # game_id 順に並べ替え
     ordered_games = []
     for g in game_rows[1:]:
         if len(g) >= 3 and g[0] and g[1]:
@@ -628,7 +715,6 @@ def parse_cumulative_pt_trend(all_data, players, session_id=None):
     if not ordered_games:
         return pd.DataFrame()
 
-    # game_id ごとの各プレイヤーpt
     pt_by_game = {}
     for r in result_rows[1:]:
         if len(r) >= 5 and r[0]:
@@ -639,7 +725,6 @@ def parse_cumulative_pt_trend(all_data, players, session_id=None):
     records = []
     labels = []
 
-    # 開始点（0pt）
     labels.append("開始")
     records.append(dict(running))
 
@@ -650,5 +735,4 @@ def parse_cumulative_pt_trend(all_data, players, session_id=None):
         labels.append(label)
         records.append(dict(running))
 
-    df = pd.DataFrame(records, index=labels)
-    return df
+    return pd.DataFrame(records, index=labels)
