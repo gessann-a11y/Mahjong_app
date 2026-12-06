@@ -23,6 +23,7 @@ MENU_PAGES = [
     "分析",
 ]
 
+DORA_YAKU = ["ドラ", "赤ドラ", "裏ドラ"]
 SPECIAL_YAKU = ["役牌", "ドラ", "赤ドラ", "裏ドラ"]
 QUICK_YAKU_CANDIDATES = [
     "立直",
@@ -373,7 +374,7 @@ elif page == "和了登録":
         else:
             st.markdown(f"**和了方法:** ロン（放銃：**{pending['loser']}**）")
 
-        st.markdown("**選んだ役:**")
+        st.markdown("**選んだ役・ドラ:**")
         for yaku_name, cnt in pending["selected"].items():
             if yaku_name in SPECIAL_YAKU:
                 st.write(f"- {yaku_name} × {cnt}")
@@ -400,9 +401,17 @@ elif page == "和了登録":
                     )
                     clear_all_caches()
                     for k in list(st.session_state.keys()):
-                        if k.startswith("yaku_chk_") or k.startswith("quick_chk_"):
+                        if (
+                            k.startswith("yaku_chk_")
+                            or k.startswith("quick_chk_")
+                            or k.startswith("dora_chk_")
+                        ):
                             st.session_state[k] = False
-                        elif k.startswith("yaku_cnt_") or k.startswith("quick_cnt_"):
+                        elif (
+                            k.startswith("yaku_cnt_")
+                            or k.startswith("quick_cnt_")
+                            or k.startswith("dora_cnt_")
+                        ):
                             st.session_state[k] = 1
                     st.session_state.pending_win = None
                     set_flash("success", "和了を登録しました！")
@@ -453,11 +462,34 @@ elif page == "和了登録":
                     loser = other_players[0]
 
         st.divider()
-
-        # よく使う役（クイック選択）
-        all_yaku_names = set(yaku_df["役名"].dropna().tolist())
-        quick_names = [q for q in QUICK_YAKU_CANDIDATES if q in all_yaku_names]
         selected = {}
+
+        # --- ドラ・赤ドラ・裏ドラ専用エリア（必ず3種類識別して選べる） ---
+        st.subheader("ドラ（種類別に選択）")
+        d_cols = st.columns(3)
+        for col, d_name in zip(d_cols, DORA_YAKU):
+            with col:
+                d_checked = st.checkbox(d_name, key=f"dora_chk_{d_name}")
+                if d_checked:
+                    d_cnt = st.number_input(
+                        f"{d_name}の数",
+                        min_value=1,
+                        max_value=20,
+                        value=1,
+                        step=1,
+                        key=f"dora_cnt_{d_name}",
+                    )
+                    selected[d_name] = d_cnt
+
+        st.divider()
+
+        # --- よく使う役（ドラ系は上の専用枠に分離） ---
+        all_yaku_names = set(yaku_df["役名"].dropna().tolist())
+        quick_names = [
+            q
+            for q in QUICK_YAKU_CANDIDATES
+            if q in all_yaku_names and q not in DORA_YAKU
+        ]
 
         if quick_names:
             st.subheader("よく使う役（クイック選択）")
@@ -481,14 +513,20 @@ elif page == "和了登録":
 
         st.subheader("カテゴリ別すべての役")
         categories = list(yaku_df["カテゴリ"].unique())
+        excluded_from_cat = set(quick_names) | set(DORA_YAKU)
+
         for category in categories:
+            target = yaku_df[
+                (yaku_df["カテゴリ"] == category)
+                & (~yaku_df["役名"].isin(excluded_from_cat))
+            ]
+            if target.empty:
+                continue
+
             with st.expander(category, expanded=False):
-                target = yaku_df[yaku_df["カテゴリ"] == category]
                 col1, col2 = st.columns(2)
                 for i, (_, row) in enumerate(target.iterrows()):
                     name = row["役名"]
-                    if name in quick_names:
-                        continue
                     target_col = col1 if i % 2 == 0 else col2
                     chk_key = f"yaku_chk_{category}_{name}"
                     checked = target_col.checkbox(name, key=chk_key)
@@ -513,8 +551,12 @@ elif page == "和了登録":
             st.info(f"【{player} / {hand_type} / {detail_text}】 {yaku_summary}")
 
         if st.button("和了登録へ進む", type="primary", use_container_width=True):
+            # ドラのみでの和了を防止（役が1つ以上選ばれているか確認）
+            non_dora_selected = [k for k in selected if k not in DORA_YAKU]
             if not selected:
                 st.error("役を選択してください")
+            elif not non_dora_selected:
+                st.error("ドラ以外の役を1つ以上選択してください")
             elif win_type == "ロン" and not loser:
                 st.error("放銃したプレイヤーを選択してください")
             else:
@@ -624,10 +666,18 @@ elif page == "分析":
             )
 
         st.divider()
-        st.subheader(f"{player} の役ランキング")
         stats = parse_yaku_stats(all_data, player, session_id=filter_session_id)
+        stats_dict = dict(stats)
+
+        st.subheader(f"{player} のドラ獲得内訳")
+        d1, d2, d3 = st.columns(3)
+        d1.metric("ドラ", f"{stats_dict.get('ドラ', 0)}枚")
+        d2.metric("赤ドラ", f"{stats_dict.get('赤ドラ', 0)}枚")
+        d3.metric("裏ドラ", f"{stats_dict.get('裏ドラ', 0)}枚")
+
+        st.subheader(f"{player} の役ランキング")
         if stats:
-            yaku_table = pd.DataFrame(stats, columns=["役名", "回数"])
+            yaku_table = pd.DataFrame(stats, columns=["役名", "回数/枚数"])
             st.dataframe(yaku_table, hide_index=True, use_container_width=True)
         else:
             st.caption("和了データがありません。")
