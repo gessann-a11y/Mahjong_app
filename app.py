@@ -18,17 +18,23 @@ st.set_page_config(
 
 st.title("🀄 麻雀役分析")
 
+MENU_PAGES = [
+    "プレイヤー管理",
+    "対局日管理",
+    "半荘登録",
+    "和了登録",
+    "分析"
+]
 
-page = st.sidebar.radio(
+# サイドバーではなく画面上部に横並びで表示（スマホでも画面を塞がない）
+page = st.segmented_control(
     "メニュー",
-    [
-        "プレイヤー管理",
-        "対局日管理",
-        "半荘登録",
-        "和了登録",
-        "分析"
-    ]
+    MENU_PAGES,
+    default=MENU_PAGES[0]
 )
+
+if not page:
+    page = MENU_PAGES[0]
 
 
 # ------------------------
