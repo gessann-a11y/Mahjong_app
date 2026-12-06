@@ -410,6 +410,8 @@ elif page == "半荘登録":
 
 elif page == "和了登録":
 
+    st.header("和了登録")
+
     special_yaku = [
         "役牌",
         "ドラ",
@@ -427,75 +429,111 @@ elif page == "和了登録":
 
         st.stop()
 
-    player = st.selectbox(
-        "プレイヤー",
-        players
-    )
+    # 確認待ちデータ（未確認時は None）
+    if "pending_win" not in st.session_state:
+        st.session_state.pending_win = None
 
-    selected = {}
+    # 確認画面の表示中
+    if st.session_state.pending_win is not None:
 
-    for category in yaku_df["カテゴリ"].unique():
+        pending = st.session_state.pending_win
 
-        st.subheader(category)
+        st.warning("これでいいですか？内容を確認してください。")
 
-        target = yaku_df[
-            yaku_df["カテゴリ"] == category
-        ]
+        st.markdown(f"**プレイヤー:** {pending['player']}")
 
-        col1, col2 = st.columns(2)
+        st.markdown("**選んだ役:**")
+        for yaku_name, cnt in pending["selected"].items():
+            if yaku_name in special_yaku:
+                st.write(f"- {yaku_name} × {cnt}")
+            else:
+                st.write(f"- {yaku_name}")
 
-        for i, (_, row) in enumerate(
-            target.iterrows()
-        ):
+        col_ok, col_back = st.columns(2)
 
-            name = row["役名"]
+        with col_ok:
+            if st.button("はい、登録する", type="primary", use_container_width=True):
+                save_win(
+                    pending["player"],
+                    pending["selected"]
+                )
+                st.session_state.pending_win = None
+                st.success("登録完了しました！")
 
-            target_col = (
-                col1 if i % 2 == 0
-                else col2
-            )
+        with col_back:
+            if st.button("修正する", use_container_width=True):
+                st.session_state.pending_win = None
+                st.rerun()
 
-            checked = target_col.checkbox(
-                name,
-                key=f"{category}_{name}"
-            )
+    # 通常の入力画面
+    else:
 
-            if checked:
+        player = st.selectbox(
+            "プレイヤー",
+            players
+        )
 
-                if name in special_yaku:
+        selected = {}
 
-                    cnt = target_col.number_input(
-                        f"{name}の数",
-                        min_value=1,
-                        value=1,
-                        step=1,
-                        key=f"cnt_{name}"
-                    )
+        for category in yaku_df["カテゴリ"].unique():
 
-                    selected[name] = cnt
+            st.subheader(category)
 
-                else:
+            target = yaku_df[
+                yaku_df["カテゴリ"] == category
+            ]
 
-                    selected[name] = 1
+            col1, col2 = st.columns(2)
 
-    if st.button("和了登録"):
+            for i, (_, row) in enumerate(
+                target.iterrows()
+            ):
 
-        if not selected:
+                name = row["役名"]
 
-            st.error(
-                "役を選択してください"
-            )
+                target_col = (
+                    col1 if i % 2 == 0
+                    else col2
+                )
 
-        else:
+                checked = target_col.checkbox(
+                    name,
+                    key=f"{category}_{name}"
+                )
 
-            save_win(
-                player,
-                selected
-            )
+                if checked:
 
-            st.success(
-                "登録完了"
-            )
+                    if name in special_yaku:
+
+                        cnt = target_col.number_input(
+                            f"{name}の数",
+                            min_value=1,
+                            value=1,
+                            step=1,
+                            key=f"cnt_{name}"
+                        )
+
+                        selected[name] = cnt
+
+                    else:
+
+                        selected[name] = 1
+
+        if st.button("和了登録", type="primary", use_container_width=True):
+
+            if not selected:
+
+                st.error(
+                    "役を選択してください"
+                )
+
+            else:
+
+                st.session_state.pending_win = {
+                    "player": player,
+                    "selected": selected
+                }
+                st.rerun()
 
 
 # ------------------------
