@@ -200,28 +200,32 @@ elif page == "半荘登録":
             st.session_state[key] = 250
 
     if auto_last:
-        first_three = players[:3]
-        last_one = players[3]
-        col1, col2 = st.columns(2)
-        for i, p in enumerate(first_three):
-            target_col = col1 if i % 2 == 0 else col2
-            with target_col:
-                st.number_input(
-                    p,
-                    min_value=-200,
-                    max_value=2000,
-                    step=1,
-                    key=f"score_100_{session_id}_{p}",
-                )
-        rem_100 = 1000 - sum(st.session_state[f"score_100_{session_id}_{p}"] for p in first_three)
-        st.session_state[f"score_100_{session_id}_{last_one}"] = rem_100
-        with col2:
-            st.number_input(
-                f"{last_one}（自動）",
-                value=rem_100,
-                disabled=True,
-                key=f"score_100_disp_{session_id}_{last_one}",
+            first_three = players[:3]
+            last_one = players[3]
+            col1, col2 = st.columns(2)
+            for i, p in enumerate(first_three):
+                target_col = col1 if i % 2 == 0 else col2
+                with target_col:
+                    st.number_input(
+                        p,
+                        min_value=-200,
+                        max_value=2000,
+                        step=1,
+                        key=f"score_100_{session_id}_{p}",
+                    )
+
+            rem_100 = 1000 - sum(
+                st.session_state[f"score_100_{session_id}_{p}"] for p in first_three
             )
+            st.session_state[f"score_100_{session_id}_{last_one}"] = rem_100
+
+            with col2:
+                st.metric(
+                    label=f"{last_one}（自動計算）",
+                    value=f"{rem_100}",
+                    delta=f"{rem_100 * 100:,} 点",
+                    delta_color="off",
+                )
     else:
         col1, col2 = st.columns(2)
         for i, p in enumerate(players):
