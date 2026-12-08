@@ -1,4 +1,5 @@
 from datetime import datetime
+import io
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -9,7 +10,6 @@ from master_loader import load_yaku_master
 
 JST = ZoneInfo("Asia/Tokyo")
 
-# 初期化
 init_db()
 
 st.set_page_config(
@@ -35,6 +35,7 @@ MENU_PAGES = [
 
 DORA_YAKU = ["ドラ", "赤ドラ", "裏ドラ"]
 SPECIAL_YAKU = ["役牌", "ドラ", "赤ドラ", "裏ドラ"]
+FU_PRESETS = ["20", "25", "30", "40", "50", "その他"]
 QUICK_YAKU_CANDIDATES = [
     "リーチ",
     "立直",
@@ -52,7 +53,7 @@ QUICK_YAKU_CANDIDATES = [
 
 
 # ------------------------
-# 日付・キャッシュ・通知ヘルパー
+# 日付・キャッシュ・通知・翻数計算ヘルパー
 # ------------------------
 def get_today_jst_str() -> str:
     return datetime.now(JST).date().isoformat()
@@ -89,8 +90,9 @@ def set_flash(level, msg):
 
 
 def show_flash():
-    if "flash" in st.session_state and st.session_state.flash:
-        level, msg = st.session_state.flash
+    flash = st.session_state.get("flash")
+    if flash:
+        level, msg = flash
         if level == "success":
             st.success(msg)
         elif level == "warning":
@@ -102,13 +104,73 @@ def show_flash():
         st.session_state.flash = None
 
 
+def calc_auto_han_from_master(
+    yaku_df: pd.DataFrame,
+    selected: dict[str, int],
+    hand_type: str = "門前",
+) -> int:
+    """
+    役名 / 門前 / 鳴き 列を持つ yaku_df から翻数を自動計算する。
+    役牌・ドラ・赤ドラ・裏ドラは枚数（cnt）に応じて加算する。
+    """
+    if not selected:
+        return 0
+
+    col_name = "鳴き" if hand_type == "鳴き" else "門前"
+    han_lookup: dict[str, int] = {}
+
+    if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns:
+        for _, row in yaku_df.iterrows():
+            y_name = str(row.get("役名", "")).strip()
+            if not y_name:
+                continue
+            raw_val = (
+                row.get(col_name)
+                if col_name in yaku_df.columns
+                else row.get("門前")
+            )
+            parsed = pd.to_numeric(raw_val, errors="coerce")
+            han_lookup[y_name] = int(parsed) if pd.notna(parsed) else 0
+
+    total_han = 0
+    for name, cnt in selected.items():
+        count_val = int(cnt)
+        if name in DORA_YAKU:
+            total_han += count_val
+        elif name == "役牌":
+            base_yakuhai = han_lookup.get("役牌", 1)
+            total_han += base_yakuhai * count_val
+        elif name in han_lookup:
+            mult = count_val if name in SPECIAL_YAKU else 1
+            total_han += han_lookup[name] * mult
+
+    return total_han
+
+
+def reset_win_form_state():
+    for k in list(st.session_state.keys()):
+        if (
+            k.startswith("yaku_chk_")
+            or k.startswith("quick_chk_")
+            or k.startswith("dora_chk_")
+        ):
+            st.session_state[k] = False
+        elif (
+            k.startswith("yaku_cnt_")
+            or k.startswith("quick_cnt_")
+            or k.startswith("dora_cnt_")
+        ):
+            st.session_state[k] = 1
+    st.session_state["win_fu_preset"] = "30"
+    st.session_state["win_han_manual_chk"] = False
+
+
 yaku_df = cached_yaku_master()
 all_data = cached_all_data(active_book)
 today_str = get_today_jst_str()
 sessions = parse_sessions(all_data)
 default_session_label = pick_default_session_label(sessions, today_str)
 
-# 画面上部に横並びメニュー（スマホでも画面を塞がない）
 page = st.segmented_control(
     "メニュー",
     MENU_PAGES,
@@ -201,6 +263,7 @@ elif page == "対局日管理":
                 "その日の参加者（4人 / 8人 / 12人など全員選択可）",
                 players,
                 default=[m for m in current_members if m in players],
+                key=f"session_members_{session_id}",
             )
             if len(members) < 4:
                 st.caption(
@@ -216,6 +279,7 @@ elif page == "対局日管理":
             ):
                 add_session_players(session_id, members, book_target=active_book)
                 st.session_state.pop(f"table_players_{session_id}", None)
+                st.session_state.pop(f"applied_table_{session_id}", None)
                 clear_all_caches()
                 set_flash("success", "参加者を保存しました")
                 st.rerun()
@@ -269,6 +333,10 @@ elif page == "半荘登録":
 
     if len(pool) == 4:
         st.session_state[table_key] = list(pool)
+    elif table_key in st.session_state:
+        valid_saved = [p for p in st.session_state[table_key] if p in pool]
+        if len(valid_saved) != 4:
+            st.session_state.pop(table_key, None)
 
     if table_key not in st.session_state or len(st.session_state[table_key]) != 4:
         st.subheader("この卓の4人を選択（最初に1回だけ選択）")
@@ -320,7 +388,9 @@ elif page == "半荘登録":
     )
 
     auto_last = st.checkbox(
-        "最後の1人を合計1000になるよう自動計算する", value=True
+        "最後の1人を合計1000になるよう自動計算する",
+        value=True,
+        key=f"auto_last_{session_id}",
     )
 
     for p in players:
@@ -328,6 +398,7 @@ elif page == "半荘登録":
         if key not in st.session_state:
             st.session_state[key] = 250
 
+    scores_100 = {}
     if auto_last:
         first_three = players[:3]
         last_one = players[3]
@@ -336,19 +407,17 @@ elif page == "半荘登録":
         for i, p in enumerate(first_three):
             target_col = col1 if i % 2 == 0 else col2
             with target_col:
-                st.number_input(
+                val = st.number_input(
                     p,
                     min_value=-200,
                     max_value=2000,
                     step=1,
                     key=f"score_100_{session_id}_{p}",
                 )
+                scores_100[p] = val
 
-        rem_100 = 1000 - sum(
-            st.session_state[f"score_100_{session_id}_{p}"]
-            for p in first_three
-        )
-        st.session_state[f"score_100_{session_id}_{last_one}"] = rem_100
+        rem_100 = 1000 - sum(scores_100.values())
+        scores_100[last_one] = rem_100
 
         with col2:
             st.metric(
@@ -367,17 +436,15 @@ elif page == "半荘登録":
         for i, p in enumerate(players):
             target_col = col1 if i % 2 == 0 else col2
             with target_col:
-                st.number_input(
+                val = st.number_input(
                     p,
                     min_value=-200,
                     max_value=2000,
                     step=1,
                     key=f"score_100_{session_id}_{p}",
                 )
+                scores_100[p] = val
 
-    scores_100 = {
-        p: st.session_state[f"score_100_{session_id}_{p}"] for p in players
-    }
     scores = {p: v * 100 for p, v in scores_100.items()}
     total_100 = sum(scores_100.values())
     diff_100 = 1000 - total_100
@@ -387,14 +454,35 @@ elif page == "半荘登録":
     else:
         st.error(f"現在合計：{total_100}（1000まであと {diff_100:+d}）")
 
-    tobi_player = next((p for p, s in scores.items() if s < 0), None)
+    tobi_players = [p for p, s in scores.items() if s < 0]
     attacker = None
-    if tobi_player:
-        st.warning(f"{tobi_player} が箱下（{scores[tobi_player]:,}点）です")
-        attacker = st.selectbox(
-            "飛ばしたプレイヤー",
-            [p for p in players if p != tobi_player],
+    tobi_awarded_count = 0
+
+    if tobi_players:
+        st.warning(
+            "、".join(f"{p}（{scores[p]:,}点）" for p in tobi_players)
+            + " が箱下です"
         )
+        candidates_attacker = [p for p in players if p not in tobi_players]
+        if candidates_attacker:
+            attacker = st.selectbox(
+                "飛ばしたプレイヤー",
+                candidates_attacker,
+                key=f"tobi_attacker_{session_id}",
+            )
+            no_award_players = st.multiselect(
+                "飛び賞がつかない箱下（ノーテン飛びなど）",
+                tobi_players,
+                default=[],
+                key=f"tobi_no_award_{session_id}",
+                help="ノーテンで飛んだ場合など、飛ばした側に飛び賞が入らない箱下を選択してください。",
+            )
+            tobi_awarded_count = sum(
+                1 for p in tobi_players if p not in no_award_players
+            )
+            st.caption(
+                f"飛び賞加算：{attacker} に +{TOBI_PENALTY * tobi_awarded_count}pt（対象 {tobi_awarded_count} / {len(tobi_players)} 人）"
+            )
 
     sorted_players = sorted(scores.items(), key=lambda x: x[1], reverse=True)
     rank_order = [p for p, _ in sorted_players]
@@ -422,7 +510,12 @@ elif page == "半荘登録":
                 rank_order[idx] = m
 
     if sum(scores.values()) == 100000:
-        preview_rows = calc_points(scores, rank_order, attacker)
+        preview_rows = calc_points(
+            scores,
+            rank_order,
+            attacker,
+            tobi_awarded_count=tobi_awarded_count,
+        )
         with st.expander("計算プレビュー（順位・pt）", expanded=False):
             prev_df = pd.DataFrame(
                 [
@@ -443,8 +536,15 @@ elif page == "半荘登録":
             st.error(f"合計点数が {total:,} 点です（100,000点にしてください）")
         else:
             game_id, round_no = create_game(session_id, book_target=active_book)
-            results = calc_points(scores, rank_order, attacker)
+            results = calc_points(
+                scores,
+                rank_order,
+                attacker,
+                tobi_awarded_count=tobi_awarded_count,
+            )
             save_game_results_batch(game_id, results, book_target=active_book)
+            for p in players:
+                st.session_state[f"score_100_{session_id}_{p}"] = 250
             clear_all_caches()
             set_flash("success", f"{round_no}回戦を保存しました")
             st.rerun()
@@ -476,7 +576,11 @@ elif page == "半荘登録":
     games = parse_games(all_data, session_id)
     if games:
         game_dict = {f"{round_no}回戦": gid for gid, round_no in games}
-        target = st.selectbox("削除する半荘", list(game_dict.keys()))
+        target = st.selectbox(
+            "削除する半荘",
+            list(game_dict.keys()),
+            key=f"del_game_select_{session_id}",
+        )
         confirm_del = st.checkbox(
             "削除内容を確認しました", key="confirm_delete_game"
         )
@@ -540,6 +644,9 @@ elif page == "和了登録":
             st.markdown(
                 f"**和了方法:** ロン（放銃：**{pending['loser']}**）"
             )
+        st.markdown(
+            f"**符 / 翻数:** {pending.get('fu', 30)} 符 ／ {pending.get('han', 0)} 翻"
+        )
 
         st.markdown("**選んだ役・ドラ:**")
         for yaku_name, cnt in pending["selected"].items():
@@ -565,22 +672,12 @@ elif page == "和了登録":
                         loser=pending["loser"],
                         session_id=pending["session_id"],
                         hand_type=pending["hand_type"],
+                        fu=pending.get("fu"),
+                        han=pending.get("han"),
                         book_target=active_book,
                     )
                     clear_all_caches()
-                    for k in list(st.session_state.keys()):
-                        if (
-                            k.startswith("yaku_chk_")
-                            or k.startswith("quick_chk_")
-                            or k.startswith("dora_chk_")
-                        ):
-                            st.session_state[k] = False
-                        elif (
-                            k.startswith("yaku_cnt_")
-                            or k.startswith("quick_cnt_")
-                            or k.startswith("dora_cnt_")
-                        ):
-                            st.session_state[k] = 1
+                    reset_win_form_state()
                     st.session_state.pending_win = None
                     set_flash("success", "和了を登録しました！")
                 finally:
@@ -593,7 +690,9 @@ elif page == "和了登録":
                 st.rerun()
 
     else:
-        player = st.selectbox("和了したプレイヤー", candidate_players)
+        player = st.selectbox(
+            "和了したプレイヤー", candidate_players, key="win_player_select"
+        )
 
         col_wt, col_ht = st.columns(2)
         with col_wt:
@@ -601,6 +700,7 @@ elif page == "和了登録":
                 "和了方法",
                 ["ツモ", "ロン"],
                 default="ツモ",
+                key="win_type_ctrl",
             )
             if not win_type:
                 win_type = "ツモ"
@@ -610,6 +710,7 @@ elif page == "和了登録":
                 "門前 / 鳴き",
                 ["門前", "鳴き"],
                 default="門前",
+                key="hand_type_ctrl",
             )
             if not hand_type:
                 hand_type = "門前"
@@ -624,6 +725,7 @@ elif page == "和了登録":
                     "放銃したプレイヤー",
                     other_players,
                     default=other_players[0],
+                    key="win_loser_ctrl",
                 )
                 if not loser:
                     loser = other_players[0]
@@ -668,6 +770,7 @@ elif page == "和了登録":
                         cnt = target_col.number_input(
                             f"{name}の数",
                             min_value=1,
+                            max_value=20,
                             value=1,
                             step=1,
                             key=f"quick_cnt_{name}",
@@ -694,19 +797,79 @@ elif page == "和了登録":
                     name = row["役名"]
                     target_col = col1 if i % 2 == 0 else col2
                     chk_key = f"yaku_chk_{category}_{name}"
+                    cnt_key = f"yaku_cnt_{category}_{name}"
                     checked = target_col.checkbox(name, key=chk_key)
                     if checked:
                         if name in SPECIAL_YAKU:
                             cnt = target_col.number_input(
                                 f"{name}の数",
                                 min_value=1,
+                                max_value=20,
                                 value=1,
                                 step=1,
-                                key=f"yaku_cnt_{name}",
+                                key=cnt_key,
                             )
                             selected[name] = cnt
                         else:
                             selected[name] = 1
+
+        st.divider()
+        st.subheader("符・翻数")
+
+        fu_choice = st.segmented_control(
+            "符",
+            FU_PRESETS,
+            default="30",
+            key="win_fu_preset",
+        )
+        if not fu_choice:
+            fu_choice = "30"
+
+        if fu_choice == "その他":
+            fu_val = int(
+                st.number_input(
+                    "符（手入力）",
+                    min_value=20,
+                    max_value=200,
+                    value=60,
+                    step=5,
+                    key="win_fu_custom",
+                )
+            )
+        else:
+            fu_val = int(fu_choice)
+
+        auto_han = calc_auto_han_from_master(
+            yaku_df, selected, hand_type=hand_type
+        )
+
+        edit_han_manual = st.checkbox(
+            "合計翻数を手入力で修正する",
+            value=False,
+            key="win_han_manual_chk",
+            help="自動計算と異なる場合や、手動で合計を調整したい場合にチェックしてください。",
+        )
+
+        if edit_han_manual:
+            han_val = int(
+                st.number_input(
+                    "合計翻数（手入力）",
+                    min_value=1,
+                    max_value=99,
+                    value=max(1, auto_han),
+                    step=1,
+                    key="win_han_custom",
+                )
+            )
+            st.caption(f"自動計算：{auto_han} 翻 → 修正後：{han_val} 翻")
+        else:
+            han_val = auto_han
+            st.metric(
+                label="翻数（自動計算）",
+                value=f"{han_val} 翻",
+                delta=f"{fu_val} 符 / {han_val} 翻",
+                delta_color="off",
+            )
 
         if selected:
             yaku_summary = "、".join(
@@ -717,7 +880,7 @@ elif page == "和了登録":
                 "ツモ" if win_type == "ツモ" else f"ロン（放銃：{loser}）"
             )
             st.info(
-                f"【{player} / {hand_type} / {detail_text}】 {yaku_summary}"
+                f"【{player} / {hand_type} / {detail_text} / {fu_val}符{han_val}翻】 {yaku_summary}"
             )
 
         if st.button(
@@ -738,6 +901,8 @@ elif page == "和了登録":
                     "loser": loser,
                     "selected": selected,
                     "session_id": session_id,
+                    "fu": fu_val,
+                    "han": han_val,
                 }
                 st.rerun()
 
@@ -776,10 +941,17 @@ elif page == "和了登録":
                 if w["win_type"] == "ツモ"
                 else f"ロン（放銃：{w['loser']}）"
             )
+            fu_han_parts = []
+            if w.get("fu") is not None:
+                fu_han_parts.append(f"{w['fu']}符")
+            if w.get("han") is not None:
+                fu_han_parts.append(f"{w['han']}翻")
+            fu_han_str = f"（{' / '.join(fu_han_parts)}）" if fu_han_parts else ""
+
             c1, c2 = st.columns([4, 1])
             with c1:
                 st.write(
-                    f"**{w['player']}**（{w['hand_type']}・{method_text}）— {y_text}"
+                    f"**{w['player']}**（{w['hand_type']}・{method_text}）{fu_han_str} — {y_text}"
                 )
                 st.caption(w["timestamp"])
             with c2:
@@ -819,7 +991,11 @@ elif page == "分析":
 
         allowed_gids = None
         selected_sid_for_trend = None
-        if selected_scope == "直近10半荘":
+        include_daily_summary = False
+
+        if selected_scope == "全期間":
+            include_daily_summary = True
+        elif selected_scope == "直近10半荘":
             allowed_gids = get_filtered_game_ids(all_data, recent_n_games=10)
         elif selected_scope == "直近20半荘":
             allowed_gids = get_filtered_game_ids(all_data, recent_n_games=20)
@@ -883,24 +1059,34 @@ elif page == "分析":
 
         st.divider()
         st.subheader("全プレイヤー成績比較（順位分布・飛び・最高記録）")
+        all_ext_stats = parse_all_player_stats_extended(
+            all_data,
+            players,
+            allowed_game_ids=allowed_gids,
+            include_daily_summary=include_daily_summary,
+        )
         comp_rows = []
         for p in players:
-            st_ext = parse_player_stats_extended(
-                all_data, p, allowed_game_ids=allowed_gids
-            )
+            st_ext = all_ext_stats[p]
             g_cnt = st_ext["games"]
             comp_rows.append(
                 {
                     "プレイヤー": p,
                     "半荘": g_cnt,
                     "累計pt": round(st_ext["total_pt"]),
-                    "平均順位": round(st_ext["avg_rank"], 2) if g_cnt > 0 else 0.0,
-                    "1着率(%)": round((st_ext["first_count"] / g_cnt * 100), 1)
-                    if g_cnt > 0
-                    else 0.0,
-                    "4着率(%)": round((st_ext["fourth_count"] / g_cnt * 100), 1)
-                    if g_cnt > 0
-                    else 0.0,
+                    "平均順位": (
+                        round(st_ext["avg_rank"], 2) if g_cnt > 0 else 0.0
+                    ),
+                    "1着率(%)": (
+                        round((st_ext["first_count"] / g_cnt * 100), 1)
+                        if g_cnt > 0
+                        else 0.0
+                    ),
+                    "4着率(%)": (
+                        round((st_ext["fourth_count"] / g_cnt * 100), 1)
+                        if g_cnt > 0
+                        else 0.0
+                    ),
                     "1/2/3/4着": f"{st_ext['first_count']}/{st_ext['second_count']}/{st_ext['third_count']}/{st_ext['fourth_count']}",
                     "飛び/飛ばし": f"{st_ext['tobi_count']}/{st_ext['tobashi_count']}",
                     "最高pt": round(st_ext["max_pt"]),
@@ -1119,13 +1305,92 @@ elif page == "分析":
                         st.rerun()
                     except Exception as e:
                         st.error(
-                            f"切り替えに失敗しました。共有権限やシート構成（7シート）を確認してください。\n詳細: {e}"
+                            f"切り替えに失敗しました。共有権限やシート構成（8シート）を確認してください。\n詳細: {e}"
                         )
+
+            st.divider()
+            st.subheader("過去の日次合計pt（横並びExcel）を取り込む")
+            st.caption(
+                "1列目に日付、横列にプレイヤーごとの日次合計ptが並んだExcelを取り込み、日次ポイント表・累計に合算します。"
+            )
+
+            uploaded_excel = st.file_uploader(
+                "日次合計ptのExcelファイルを選択（.xlsx / .xls）",
+                type=["xlsx", "xls"],
+                key="wide_daily_excel_uploader",
+            )
+
+            if uploaded_excel is not None:
+                raw_bytes = uploaded_excel.getvalue()
+                excel_book = pd.ExcelFile(io.BytesIO(raw_bytes))
+                chosen_sheet = st.selectbox(
+                    "取り込むシートを選択",
+                    excel_book.sheet_names,
+                    key="wide_daily_excel_sheet",
+                )
+
+                preview_df = pd.read_excel(
+                    io.BytesIO(raw_bytes), sheet_name=chosen_sheet
+                )
+                st.dataframe(
+                    preview_df.head(15), hide_index=True, use_container_width=True
+                )
+
+                col_candidates = [str(c).strip() for c in preview_df.columns]
+                selected_date_col = st.selectbox(
+                    "日付が入っている列を選択",
+                    col_candidates,
+                    index=0,
+                    key="wide_daily_date_col",
+                )
+
+                parsed_records, detected_players, detected_dates = (
+                    parse_wide_daily_summary_excel(
+                        raw_bytes,
+                        sheet_name=chosen_sheet,
+                        date_col=selected_date_col,
+                    )
+                )
+
+                st.info(
+                    f"検出日数：{len(detected_dates)}日 ／ プレイヤー列：{len(detected_players)}人（{', '.join(detected_players)}） ／ 保存対象レコード：{len(parsed_records)}件"
+                )
+
+                registered_set = set(players)
+                unregistered = [
+                    p for p in detected_players if p not in registered_set
+                ]
+                if unregistered:
+                    st.warning(
+                        "未登録のプレイヤー名が含まれています（先に「プレイヤー管理」へ追加すると成績表の列にも表示されます）："
+                        + "、".join(unregistered)
+                    )
+
+                if parsed_records:
+                    if st.button(
+                        "📥 日次合計ptをスプレッドシートに反映する",
+                        type="primary",
+                        use_container_width=True,
+                        key="save_wide_daily_summary_btn",
+                    ):
+                        save_daily_summaries_batch(
+                            parsed_records,
+                            source="excel_wide_import",
+                            book_target=active_book,
+                        )
+                        clear_all_caches()
+                        set_flash(
+                            "success",
+                            f"日次合計pt（{len(detected_dates)}日分・{len(parsed_records)}件）を反映しました",
+                        )
+                        st.rerun()
+                else:
+                    st.warning("有効な日付・ポイントデータが見つかりませんでした。")
 
             st.divider()
             st.subheader("バックアップ・最新化")
             st.caption(
-                "全7シートのデータをExcel形式でダウンロードできます。"
+                "全8シートのデータをExcel形式でダウンロードできます。"
             )
             excel_bytes = build_excel_backup(all_data)
             st.download_button(
