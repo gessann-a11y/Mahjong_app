@@ -11,7 +11,7 @@ def render_analysis_page(ctx: dict):
     all_data = ctx["all_data"]
     default_book_name = ctx["default_book_name"]
     analyze_play_style_with_ai = ctx["analyze_play_style_with_ai"]
-    create_new_spreadsheet_book = ctx["create_new_spreadsheet_book"]
+    clear_sheets_except_header = ctx["clear_sheets_except_header"]
     compute_form_streaks_and_mvp = ctx["compute_form_streaks_and_mvp"]
     extract_high_score_wins = ctx["extract_high_score_wins"]
     build_session_review_payload = ctx["build_session_review_payload"]
@@ -80,7 +80,6 @@ def render_analysis_page(ctx: dict):
                     all_data, session_id=matched_sid
                 )
 
-        # ① 直近調子・連勝/連敗ストリーク・ラス回避率・月間MVP
         st.subheader("🔥 直近調子・連勝/連敗・月間MVP")
         form_info = compute_form_streaks_and_mvp(all_data, players, recent_n=5)
         if form_info["mvp_player"]:
@@ -275,7 +274,6 @@ def render_analysis_page(ctx: dict):
         else:
             st.caption("相性データを表示するための半荘データがまだありません。")
 
-        # ② AI分析（打ち方・勝率傾向 ＋ 対局日ごとの振り返りレポート）
         st.divider()
         st.subheader("🤖 AI分析（打ち方傾向・対局日振り返り）")
 
@@ -378,7 +376,6 @@ def render_analysis_page(ctx: dict):
                 st.markdown(saved_md)
 
     with main_tab_yaku:
-        # ③ 役満・高打点（5翻＝満貫以上・役満）ハイライト一覧
         st.subheader("✨ 役満・高打点ハイライト（満貫以上 / 5翻〜）")
         high_wins = extract_high_score_wins(all_data, min_han=5)
         if high_wins:
@@ -506,68 +503,9 @@ def render_analysis_page(ctx: dict):
                 st.caption("ロン和了のデータがまだありません。")
 
     with main_tab_manage:
-        # ④ スプレッドシート新規作成ボタン
-        st.subheader("✨ 新しいスプレッドシートを作成")
-        st.caption(
-            "シーズン・月・メンバー別などで新しい戦績スプレッドシートを自動作成し、そのまま接続先を切り替えられます。"
-        )
-
-        new_book_title = st.text_input(
-            "新しいスプレッドシート名",
-            value=f"雀譜_{today_str[:7]}",
-            placeholder="例：雀譜_2027年1月リーグ",
-            key="new_spreadsheet_title_input",
-        )
-        share_target_email = st.text_input(
-            "共有先メールアドレス（任意・自分のGoogleドライブに表示したい場合）",
-            placeholder="例：yourname@gmail.com",
-            key="new_spreadsheet_share_email",
-        )
-
-        if st.button(
-            "✨ 新しいスプレッドシートを作成して切替",
-            type="primary",
-            width="stretch",
-            key="create_new_spreadsheet_btn",
-        ):
-            if not new_book_title.strip():
-                st.error("スプレッドシート名を入力してください。")
-            else:
-                try:
-                    with st.spinner("スプレッドシートを作成中..."):
-                        created = create_new_spreadsheet_book(
-                            new_book_title.strip(),
-                            share_email=share_target_email.strip(),
-                        )
-                        st.session_state.active_spreadsheet = created["title"]
-                        st.session_state["last_created_sheet_url"] = created.get(
-                            "url", ""
-                        )
-                        for k in list(st.session_state.keys()):
-                            if k.startswith("table_players_") or k.startswith(
-                                "applied_table_"
-                            ):
-                                st.session_state.pop(k, None)
-                        clear_all_caches()
-                        set_flash(
-                            "success",
-                            f"「{created['title']}」を作成して切り替えました！",
-                        )
-                        st.rerun()
-                except Exception as create_err:
-                    st.error(
-                        f"スプレッドシートの作成に失敗しました。Google Drive API が有効か、権限を確認してください。\n詳細: {create_err}"
-                    )
-
-        if st.session_state.get("last_created_sheet_url"):
-            st.markdown(
-                f"🔗 作成したスプレッドシートを開く: [Google スプレッドシート]({st.session_state['last_created_sheet_url']})"
-            )
-
-        st.divider()
         st.subheader("接続先スプレッドシートの選択")
         st.caption(
-            f"現在接続中：**{active_book}**（サービスアカウントと共有されたスプレッドシートを選択またはURL/名前指定できます）"
+            f"現在接続中：**{active_book}**（Googleドライブでコピー・作成したブックをサービスアカウントと共有し、こちらから切り替えられます）"
         )
 
         available_books = list_available_spreadsheets()
@@ -595,7 +533,7 @@ def render_analysis_page(ctx: dict):
             custom_val = st.text_input(
                 "スプレッドシート名 または URL",
                 value="" if active_book in book_titles else active_book,
-                placeholder="例：麻雀戦績DB_2026下期 または https://docs.google.com/spreadsheets/d/...",
+                placeholder="例：麻雀戦績DB_2027年1月 または https://docs.google.com/spreadsheets/d/...",
                 key="manage_custom_book_input",
             )
             target_book_input = custom_val.strip()
@@ -629,6 +567,62 @@ def render_analysis_page(ctx: dict):
                     st.error(
                         f"切り替えに失敗しました。共有権限やシート構成（8シート）を確認してください。\n詳細: {e}"
                     )
+
+        st.divider()
+        st.subheader("🧹 1行目だけ残してデータクリア（管理者パスワード限定）")
+        st.caption(
+            "コピー作成した新しいブックに切り替えたあと、2行目以降の過去データだけをまとめて消去するときに使います。"
+        )
+        st.warning(
+            f"⚠️ 対象：**{active_book}** の全シート（1行目の見出しは残ります）。元に戻せないため、必ず今クリアしたいブックに切り替わっているか確認してください。"
+        )
+
+        admin_pw_secret = str(
+            st.secrets.get("ADMIN_CLEAR_PASSWORD", "")
+        ).strip()
+        if not admin_pw_secret:
+            st.error(
+                "安全のため、`st.secrets[\"ADMIN_CLEAR_PASSWORD\"]` が設定されるまでクリア機能は無効化されています。"
+            )
+        else:
+            entered_pw = st.text_input(
+                "管理者パスワード",
+                type="password",
+                key="clear_book_admin_password",
+            )
+            confirm_clear_all = st.checkbox(
+                f"「{active_book}」の2行目以降をクリアすることを確認しました",
+                key="confirm_clear_book_data",
+            )
+            is_pw_matched = entered_pw == admin_pw_secret
+
+            if st.button(
+                "🧹 1行目を除いてデータをクリアする",
+                type="secondary",
+                width="stretch",
+                disabled=not (confirm_clear_all and is_pw_matched),
+                key="clear_book_except_header_btn",
+            ):
+                try:
+                    with st.spinner("2行目以降をクリア中..."):
+                        cleared = clear_sheets_except_header(active_book)
+                        st.session_state.pop("confirm_clear_book_data", None)
+                        st.session_state.pop(
+                            "clear_book_admin_password", None
+                        )
+                        clear_all_caches()
+                        set_flash(
+                            "success",
+                            f"「{active_book}」の1行目を残してクリアしました（対象: {', '.join(cleared)}）",
+                        )
+                        st.rerun()
+                except Exception as clear_err:
+                    st.error(f"クリア処理に失敗しました。\n詳細: {clear_err}")
+
+            if confirm_clear_all and not is_pw_matched:
+                st.caption(
+                    "※ 管理者パスワードが一致すると実行ボタンが有効になります。"
+                )
 
         st.divider()
         st.subheader("過去の日次合計pt（横並びExcel）を取り込む")

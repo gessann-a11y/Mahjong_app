@@ -57,6 +57,29 @@ from ui_pages import (
 
 JST = ZoneInfo("Asia/Tokyo")
 
+SHEET_HEADERS = {
+    "players": ["player_name"],
+    "sessions": ["session_id", "date"],
+    "session_players": ["session_id", "player_name"],
+    "games": ["game_id", "session_id", "round_no"],
+    "game_results": ["game_id", "player_name", "score", "point", "rank"],
+    "wins": [
+        "win_id",
+        "session_id",
+        "player_name",
+        "win_type",
+        "loser",
+        "hand_type",
+        "fu",
+        "han",
+        "timestamp",
+    ],
+    "win_yaku": ["win_id", "yaku_name", "count"],
+    "daily_summaries": ["date", "player_name", "point", "source"],
+}
+
+YAKUMAN_HAN = 13
+
 init_db()
 
 st.set_page_config(
@@ -196,9 +219,6 @@ def show_flash():
         st.session_state.flash = None
 
 
-YAKUMAN_HAN = 13
-
-
 def calc_auto_han_from_master(
     yaku_df: pd.DataFrame,
     selected: dict[str, int],
@@ -254,6 +274,387 @@ def calc_auto_han_from_master(
             total_han += han_lookup[name] * mult
 
     return total_han
+
+
+# ------------------------
+# スプレッドシート新規作成ヘルパー
+# ------------------------
+def _get_gspread_client_from_secrets():
+    import db_gsheet as db_mod
+
+    for fn_name in (
+        "_get_gspread_client",
+        "get_gspread_client",
+        "_get_client",
+        "get_client",
+    ):
+        fn = getattr(db_mod, fn_name, None)
+        if callable(fn):
+            return fn()
+
+    if "gcp_service_account" in st.secrets:
+        creds_dict = dict(st.secrets["gcp_service_account"])
+        return gspread.service_account_from_dict(creds_dict)
+
+    raise RuntimeError(
+        "Google Sheets クライアントを取得できませんでした。[gcp_service_account] の設定を確認してください。"
+    )
+
+
+def create_new_spreadsheet_book(title: str, share_email: str = "") -> dict:
+    """
+    新しいスプレッドシートを作成し、必要な8シートとヘッダーを初期化する。
+    """
+    import db_gsheet as db_mod
+
+    existing_fn = getattr(db_mod, "create_new_spreadsheet", None)
+    if callable(existing_fn):
+        return existing_fn(title.strip(), share_email=share_email.strip())
+
+    client = _get_gspread_client_from_secrets()
+    sh = client.create(title.strip())
+
+    existing_titles = {ws.title for ws in sh.worksheets()}
+    for sheet_name, headers in SHEET_HEADERS.items():
+        if sheet_name in existing_titles:
+            ws = sh.worksheet(sheet_name)
+        else:
+            ws = sh.add_worksheet(
+                title=sheet_name, rows=200, cols=max(10, len(headers))
+            )
+        first_row = ws.row_values(1)
+        if not first_row:
+            ws.append_row(headers)
+
+    for ws in sh.worksheets():
+        if ws.title not in SHEET_HEADERS:
+            try:
+                sh.del_worksheet(ws)
+            except Exception:
+                pass
+
+    if share_email and share_email.strip():
+        sh.share(share_email.strip(), perm_type="user", role="writer")
+
+    return {
+        "title": sh.title,
+        "id": sh.id,
+        "url": sh.url,
+    }
+
+
+# ------------------------
+# 直近調子・連勝/連敗・ラス回避・月間MVP・高打点抽出ヘルパー
+# ------------------------
+def _build_game_sequence_rows(all_data: dict) -> list[dict]:
+    """
+    games / sessions / game_results から半荘単位の成績行を時系列順に並べる。
+    """
+    sessions_map: dict[str, str] = {}
+    for row in all_data.get("sessions", [])[1:]:
+        if len(row) >= 2:
+            sid = str(row[0]).strip()
+            sdate = str(row[1]).strip()
+            if sid:
+                sessions_map[sid] = sdate
+
+    games_list: list[tuple[str, str, int, int]] = []
+    for idx, row in enumerate(all_data.get("games", [])[1:], start=1):
+        if len(row) >= 2:
+            gid = str(row[0]).strip()
+            sid = str(row[1]).strip()
+            round_no = 0
+            if len(row) >= 3:
+                parsed_r = pd.to_numeric(row[2], errors="coerce")
+                round_no = int(parsed_r) if pd.notna(parsed_r) else idx
+            else:
+                round_no = idx
+            games_list.append((gid, sid, round_no, idx))
+
+    games_list.sort(
+        key=lambda item: (sessions_map.get(item[1], ""), item[2], item[3])
+    )
+    game_order_lookup = {
+        gid: pos for pos, (gid, _, _, _) in enumerate(games_list)
+    }
+    game_meta_lookup = {
+        gid: (sid, sessions_map.get(sid, ""), round_no)
+        for gid, sid, round_no, _ in games_list
+    }
+
+    records: list[dict] = []
+    for row in all_data.get("game_results", [])[1:]:
+        if len(row) >= 5:
+            gid = str(row[0]).strip()
+            player = str(row[1]).strip()
+            pt_val = pd.to_numeric(row[3], errors="coerce")
+            rank_val = pd.to_numeric(row[4], errors="coerce")
+            if gid and player and pd.notna(pt_val) and pd.notna(rank_val):
+                sid, sdate, round_no = game_meta_lookup.get(gid, ("", "", 0))
+                records.append(
+                    {
+                        "game_id": gid,
+                        "order": game_order_lookup.get(gid, 999999),
+                        "session_id": sid,
+                        "date": sdate,
+                        "round_no": round_no,
+                        "player": player,
+                        "pt": float(pt_val),
+                        "rank": int(rank_val),
+                    }
+                )
+    return records
+
+
+def compute_form_streaks_and_mvp(
+    all_data: dict, players: list[str], recent_n: int = 5
+) -> dict[str, Any]:
+    """
+    直近N半荘pt・現在/最大の連勝・連敗ストリーク・ラス回避率・月間MVPを計算する。
+    """
+    seq_rows = _build_game_sequence_rows(all_data)
+    per_player_rows: dict[str, list[dict]] = {p: [] for p in players}
+    for r in seq_rows:
+        if r["player"] in per_player_rows:
+            per_player_rows[r["player"]].append(r)
+
+    rows_out: list[dict[str, Any]] = []
+    for p in players:
+        p_rows = per_player_rows.get(p, [])
+        total_g = len(p_rows)
+        recent_slice = p_rows[-recent_n:] if recent_n > 0 else p_rows
+        recent_pt = sum(item["pt"] for item in recent_slice)
+        recent_avg_rank = (
+            sum(item["rank"] for item in recent_slice) / len(recent_slice)
+            if recent_slice
+            else 0.0
+        )
+
+        fourth_cnt = sum(1 for item in p_rows if item["rank"] == 4)
+        avoid_fourth_rate = (
+            ((total_g - fourth_cnt) / total_g * 100.0) if total_g > 0 else 0.0
+        )
+
+        # 現在の連勝（+）または連敗（-）
+        current_streak = 0
+        if p_rows:
+            last_is_win = p_rows[-1]["rank"] == 1
+            last_is_loss = p_rows[-1]["rank"] == 4
+            if last_is_win:
+                for item in reversed(p_rows):
+                    if item["rank"] == 1:
+                        current_streak += 1
+                    else:
+                        break
+            elif last_is_loss:
+                for item in reversed(p_rows):
+                    if item["rank"] == 4:
+                        current_streak -= 1
+                    else:
+                        break
+
+        # 最大連勝数
+        max_win_streak = 0
+        run_w = 0
+        for item in p_rows:
+            if item["rank"] == 1:
+                run_w += 1
+                max_win_streak = max(max_win_streak, run_w)
+            else:
+                run_w = 0
+
+        if current_streak > 0:
+            streak_label = f"{current_streak}連勝中"
+        elif current_streak < 0:
+            streak_label = f"{abs(current_streak)}連ラス中"
+        else:
+            streak_label = "—"
+
+        rows_out.append(
+            {
+                "プレイヤー": p,
+                f"直近{recent_n}戦pt": round(recent_pt),
+                f"直近{recent_n}戦平均着順": (
+                    round(recent_avg_rank, 2) if recent_slice else 0.0
+                ),
+                "現在の流れ": streak_label,
+                "最大連勝": max_win_streak,
+                "ラス回避率(%)": round(avoid_fourth_rate, 1),
+            }
+        )
+
+    # 月間MVP算出（直近のYYYY-MMまたは当月 YYYY-MM）
+    month_candidates = sorted(
+        {r["date"][:7] for r in seq_rows if len(r["date"]) >= 7},
+        reverse=True,
+    )
+    target_month = month_candidates[0] if month_candidates else get_today_jst_str()[:7]
+    month_pt_map: dict[str, float] = {p: 0.0 for p in players}
+    month_first_map: dict[str, int] = {p: 0 for p in players}
+    for r in seq_rows:
+        if r["date"].startswith(target_month) and r["player"] in month_pt_map:
+            month_pt_map[r["player"]] += r["pt"]
+            if r["rank"] == 1:
+                month_first_map[r["player"]] += 1
+
+    mvp_player = None
+    mvp_pt = 0.0
+    mvp_firsts = 0
+    if month_pt_map and any(v != 0.0 or month_first_map[k] > 0 for k, v in month_pt_map.items()):
+        mvp_player = max(
+            players,
+            key=lambda p: (month_pt_map.get(p, 0.0), month_first_map.get(p, 0)),
+        )
+        mvp_pt = month_pt_map.get(mvp_player, 0.0)
+        mvp_firsts = month_first_map.get(mvp_player, 0)
+
+    return {
+        "table_rows": rows_out,
+        "mvp_month": target_month,
+        "mvp_player": mvp_player,
+        "mvp_pt": mvp_pt,
+        "mvp_firsts": mvp_firsts,
+    }
+
+
+def extract_high_score_wins(
+    all_data: dict, min_han: int = 5
+) -> list[dict[str, Any]]:
+    """
+    翻数が min_han 以上（満貫以上・役満など）の和了を抽出する。
+    """
+    session_date_map: dict[str, str] = {}
+    for row in all_data.get("sessions", [])[1:]:
+        if len(row) >= 2:
+            session_date_map[str(row[0]).strip()] = str(row[1]).strip()
+
+    yaku_by_win: dict[str, list[str]] = {}
+    for row in all_data.get("win_yaku", [])[1:]:
+        if len(row) >= 2:
+            wid = str(row[0]).strip()
+            yname = str(row[1]).strip()
+            cnt_val = pd.to_numeric(row[2], errors="coerce") if len(row) >= 3 else 1
+            cnt = int(cnt_val) if pd.notna(cnt_val) and int(cnt_val) > 0 else 1
+            if wid and yname:
+                label = f"{yname}×{cnt}" if yname in SPECIAL_YAKU else yname
+                yaku_by_win.setdefault(wid, []).append(label)
+
+    highlights: list[dict[str, Any]] = []
+    for row in all_data.get("wins", [])[1:]:
+        if len(row) >= 8:
+            wid = str(row[0]).strip()
+            sid = str(row[1]).strip()
+            player = str(row[2]).strip()
+            win_type = str(row[3]).strip()
+            loser = str(row[4]).strip()
+            hand_type = str(row[5]).strip()
+            fu_num = pd.to_numeric(row[6], errors="coerce")
+            han_num = pd.to_numeric(row[7], errors="coerce")
+            if pd.notna(han_num) and int(han_num) >= min_han:
+                han_int = int(han_num)
+                fu_int = int(fu_num) if pd.notna(fu_num) else None
+                if han_int >= 13:
+                    grade = "役満"
+                elif han_int >= 8:
+                    grade = "倍満以上"
+                elif han_int >= 6:
+                    grade = "跳満"
+                else:
+                    grade = "満貫"
+
+                method_disp = (
+                    "ツモ"
+                    if win_type == "ツモ"
+                    else f"ロン（放銃:{loser or '—'}）"
+                )
+                highlights.append(
+                    {
+                        "日付": session_date_map.get(sid, "通算"),
+                        "区分": grade,
+                        "プレイヤー": player,
+                        "翻数": f"{han_int}翻" + (f" / {fu_int}符" if fu_int else ""),
+                        "和了方法": f"{hand_type}・{method_disp}",
+                        "役": "、".join(yaku_by_win.get(wid, [])) or "—",
+                    }
+                )
+
+    return highlights
+
+
+def build_session_review_payload(
+    all_data: dict, players: list[str], session_id: str, scope_label: str
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """
+    指定した対局日（session_id）のプレイヤー別成績と和了・放銃・高打点詳細をまとめる。
+    """
+    target_sid = str(session_id).strip()
+    game_ids_in_session = {
+        str(row[0]).strip()
+        for row in all_data.get("games", [])[1:]
+        if len(row) >= 2 and str(row[1]).strip() == target_sid
+    }
+
+    per_p: dict[str, dict[str, Any]] = {
+        p: {
+            "プレイヤー": p,
+            "半荘数": 0,
+            "累計pt": 0.0,
+            "1着数": 0,
+            "4着数": 0,
+            "ranks": [],
+        }
+        for p in players
+    }
+
+    for row in all_data.get("game_results", [])[1:]:
+        if len(row) >= 5:
+            gid = str(row[0]).strip()
+            p = str(row[1]).strip()
+            if gid in game_ids_in_session and p in per_p:
+                pt_val = pd.to_numeric(row[3], errors="coerce")
+                rk_val = pd.to_numeric(row[4], errors="coerce")
+                pt_f = float(pt_val) if pd.notna(pt_val) else 0.0
+                rk_i = int(rk_val) if pd.notna(rk_val) else 0
+                per_p[p]["半荘数"] += 1
+                per_p[p]["累計pt"] += pt_f
+                if rk_i > 0:
+                    per_p[p]["ranks"].append(rk_i)
+                if rk_i == 1:
+                    per_p[p]["1着数"] += 1
+                elif rk_i == 4:
+                    per_p[p]["4着数"] += 1
+
+    summary_rows: list[dict[str, Any]] = []
+    for p in players:
+        d = per_p[p]
+        ranks = d.pop("ranks")
+        avg_rk = round(sum(ranks) / len(ranks), 2) if ranks else 0.0
+        d["累計pt"] = round(d["累計pt"], 1)
+        d["平均順位"] = avg_rk
+        summary_rows.append(d)
+
+    summary_rows.sort(key=lambda x: x["累計pt"], reverse=True)
+
+    wins_in_session = []
+    for row in all_data.get("wins", [])[1:]:
+        if len(row) >= 8 and str(row[1]).strip() == target_sid:
+            wins_in_session.append(
+                {
+                    "player": str(row[2]).strip(),
+                    "win_type": str(row[3]).strip(),
+                    "loser": str(row[4]).strip(),
+                    "hand_type": str(row[5]).strip(),
+                    "fu": str(row[6]).strip(),
+                    "han": str(row[7]).strip(),
+                }
+            )
+
+    extra_context = {
+        "対局日": scope_label,
+        "半荘数": len(game_ids_in_session),
+        "和了一覧": wins_in_session,
+    }
+    return summary_rows, extra_context
 
 
 def reset_win_form_state():
@@ -350,6 +751,10 @@ ctx = {
     "set_flash": set_flash,
     "load_all_data_with_fallback": load_all_data_with_fallback,
     "calc_auto_han_from_master": calc_auto_han_from_master,
+    "create_new_spreadsheet_book": create_new_spreadsheet_book,
+    "compute_form_streaks_and_mvp": compute_form_streaks_and_mvp,
+    "extract_high_score_wins": extract_high_score_wins,
+    "build_session_review_payload": build_session_review_payload,
     "add_player": add_player,
     "create_session": create_session,
     "add_session_players": add_session_players,
