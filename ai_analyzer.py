@@ -60,7 +60,11 @@ def _build_rule_based_fallback(
                 tags.append("記録蓄積中")
 
         style_label = "／".join(tags)
-        pt_str = f"{total_pt:+g}pt" if isinstance(total_pt, (int, float)) else f"{total_pt}pt"
+        pt_str = (
+            f"{total_pt:+g}pt"
+            if isinstance(total_pt, (int, float))
+            else f"{total_pt}pt"
+        )
         lines.append(
             f"**{player}**：{style_label}"
             f"（累計 {pt_str}、1着率 {first_rate:.1f}%、平均順位 {avg_rank:.2f}、"
@@ -74,7 +78,7 @@ def analyze_play_style_with_ai(
     summary_rows: list[dict[str, Any]],
     scope_label: str = "全期間",
     api_key: str = "",
-    model_name: str = "gemini-2.5-flash",
+    model_name: str = "gemini-3.5-flash-lite",
 ) -> tuple[str, bool]:
     """
     集計データから打ち方・勝率の傾向をGemini APIで分析する。
@@ -120,23 +124,44 @@ def analyze_play_style_with_ai(
 ※ 和了数が0または半荘数が少ないプレイヤーについては、無理に断定せず「データ蓄積中」と補足してください。
 """
 
+    candidate_models = [model_name]
+    if model_name != "gemini-3.5-flash-lite":
+        candidate_models.append("gemini-3.5-flash-lite")
+
+    last_err: Exception | None = None
+    last_tried_model = model_name
+
     try:
         client = genai.Client(api_key=clean_key)
-        response = client.models.generate_content(
-            model=model_name,
-            contents=prompt,
-        )
-        result_text = (getattr(response, "text", None) or "").strip()
-        if not result_text:
-            raise ValueError("Gemini API から空のレスポンスが返されました。")
-        return result_text, True
+        for target_model in candidate_models:
+            last_tried_model = target_model
+            try:
+                response = client.models.generate_content(
+                    model=target_model,
+                    contents=prompt,
+                )
+                result_text = (getattr(response, "text", None) or "").strip()
+                if not result_text:
+                    raise ValueError(
+                        "Gemini API から空のレスポンスが返されました。"
+                    )
+                return result_text, True
+            except Exception as model_err:
+                last_err = model_err
+                if "NOT_FOUND" in str(model_err) or "404" in str(model_err):
+                    continue
+                raise
+
+        if last_err is not None:
+            raise last_err
+        raise RuntimeError("利用可能なモデルが見つかりませんでした。")
 
     except Exception as api_err:
         err_detail = str(api_err).strip() or repr(api_err)
         notice = (
             "⚠️ **Gemini API の呼び出しでエラーが発生したため、簡易コメントに切り替えました。**\n"
             f"> - **読み込み済みキー:** `{_mask_api_key(clean_key)}`\n"
-            f"> - **使用モデル:** `{model_name}`\n"
+            f"> - **使用モデル:** `{last_tried_model}`\n"
             f"> - **エラー種別:** `{type(api_err).__name__}`\n"
             f"> - **エラー内容:** `{err_detail}`"
         )
