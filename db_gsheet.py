@@ -1,5 +1,6 @@
 from datetime import datetime
 import io
+import math
 import re
 from zoneinfo import ZoneInfo
 
@@ -35,11 +36,19 @@ scope = [
 def _safe_int(val, default=None):
     if val is None:
         return default
+    try:
+        if pd.isna(val):
+            return default
+    except (TypeError, ValueError):
+        pass
     s = str(val).strip()
-    if not s:
+    if not s or s.lower() in ("nan", "none", "null", "inf", "-inf"):
         return default
     try:
-        return int(float(s))
+        f = float(s)
+        if math.isnan(f) or math.isinf(f):
+            return default
+        return int(f)
     except (ValueError, TypeError):
         return default
 
@@ -47,13 +56,45 @@ def _safe_int(val, default=None):
 def _safe_float(val, default=None):
     if val is None:
         return default
+    try:
+        if pd.isna(val):
+            return default
+    except (TypeError, ValueError):
+        pass
     s = str(val).strip()
-    if not s:
+    if not s or s.lower() in ("nan", "none", "null", "inf", "-inf"):
         return default
     try:
-        return float(s)
+        f = float(s)
+        if math.isnan(f) or math.isinf(f):
+            return default
+        return f
     except (ValueError, TypeError):
         return default
+
+
+def _sanitize_cell(val):
+    """JSONシリアライズ不可な NaN / Inf / None 等を安全な値に変換する"""
+    if val is None:
+        return ""
+    try:
+        if pd.isna(val):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    if isinstance(val, float):
+        if math.isnan(val) or math.isinf(val):
+            return ""
+        return val
+    if isinstance(val, (int, bool, str)):
+        return val
+    if isinstance(val, (datetime, pd.Timestamp)):
+        return val.strftime("%Y-%m-%d %H:%M:%S")
+    return str(val)
+
+
+def _sanitize_rows(rows: list[list]) -> list[list]:
+    return [[_sanitize_cell(cell) for cell in row] for row in rows]
 
 
 def _next_id_from_rows(rows: list[list], col_idx: int = 0) -> int:
@@ -70,7 +111,8 @@ def _next_id_from_rows(rows: list[list], col_idx: int = 0) -> int:
 
 def _replace_sheet_rows(ws, header: list, keep_rows: list[list]):
     """データ欠損リスクを抑えつつシート内容を更新する"""
-    safe_rows = [header] + keep_rows if header else keep_rows
+    combined = ([header] + keep_rows) if header else keep_rows
+    safe_rows = _sanitize_rows(combined)
     if not safe_rows:
         ws.clear()
         return
@@ -264,8 +306,9 @@ def save_daily_summaries_batch(
             if (r_date, r_player) not in incoming_map:
                 keep.append(r)
 
+    clean_source = _sanitize_cell(source)
     for (d_str, player), pt in incoming_map.items():
-        keep.append([d_str, player, pt, source])
+        keep.append([d_str, player, _sanitize_cell(pt), clean_source])
 
     keep.sort(key=lambda x: (str(x[0]), str(x[1])))
     _replace_sheet_rows(ws, header, keep)
@@ -298,7 +341,7 @@ def add_player(name, book_target: str | None = None):
         r[0].strip() for r in ws.get_all_values()[1:] if r and r[0].strip()
     ]
     if clean_name not in existing:
-        ws.append_row([clean_name])
+        ws.append_row([_sanitize_cell(clean_name)])
 
 
 def create_session(play_date, book_target: str | None = None):
@@ -309,7 +352,7 @@ def create_session(play_date, book_target: str | None = None):
         if len(r) >= 2 and r[1].strip() == target_date:
             return
     next_id = _next_id_from_rows(rows, 0)
-    ws.append_row([next_id, target_date])
+    ws.append_row([next_id, _sanitize_cell(target_date)])
 
 
 def add_session_players(session_id, players, book_target: str | None = None):
@@ -355,10 +398,12 @@ def save_game_results_batch(game_id, results, book_target: str | None = None):
     if not results:
         return
     ws = get_worksheets(book_target)["game_results"]
-    rows = [
-        [game_id, row["player"], row["score"], row["rank"], row["point"]]
-        for row in results
-    ]
+    rows = _sanitize_rows(
+        [
+            [game_id, row["player"], row["score"], row["rank"], row["point"]]
+            for row in results
+        ]
+    )
     ws.append_rows(rows)
 
 
@@ -427,11 +472,13 @@ def save_win(
             [fu if fu is not None else "", han if han is not None else ""]
         )
 
-    ev_ws.append_row(row_to_add)
+    ev_ws.append_row(_sanitize_rows([row_to_add])[0])
 
     if yaku_data:
         yk_ws.append_rows(
-            [[win_id, yaku, cnt] for yaku, cnt in yaku_data.items()]
+            _sanitize_rows(
+                [[win_id, yaku, cnt] for yaku, cnt in yaku_data.items()]
+            )
         )
 
 
