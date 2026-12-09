@@ -1,0 +1,810 @@
+import pandas as pd
+import streamlit as st
+
+
+def render_player_page(ctx: dict):
+    active_book = ctx["active_book"]
+    all_data = ctx["all_data"]
+    add_player = ctx["add_player"]
+    parse_players = ctx["parse_players"]
+    clear_all_caches = ctx["clear_all_caches"]
+    set_flash = ctx["set_flash"]
+
+    st.header("プレイヤー管理")
+
+    with st.form("add_player_form", clear_on_submit=True):
+        player_name = st.text_input("プレイヤー名", placeholder="例：田中")
+        submitted = st.form_submit_button(
+            "追加", type="primary", width="stretch"
+        )
+        if submitted:
+            name_clean = player_name.strip()
+            if not name_clean:
+                st.error("プレイヤー名を入力してください")
+            else:
+                add_player(name_clean, book_target=active_book)
+                clear_all_caches()
+                set_flash("success", f"「{name_clean}」を追加しました")
+                st.rerun()
+
+    st.subheader("登録済みプレイヤー")
+    players = parse_players(all_data)
+    if players:
+        for idx, p in enumerate(players, start=1):
+            st.write(f"{idx}. {p}")
+    else:
+        st.caption("まだプレイヤーが登録されていません。")
+
+
+def render_session_page(ctx: dict):
+    active_book = ctx["active_book"]
+    today_str = ctx["today_str"]
+    sessions = ctx["sessions"]
+    default_session_label = ctx["default_session_label"]
+    all_data = ctx["all_data"]
+    create_session = ctx["create_session"]
+    add_session_players = ctx["add_session_players"]
+    load_all_data_with_fallback = ctx["load_all_data_with_fallback"]
+    parse_players = ctx["parse_players"]
+    parse_sessions = ctx["parse_sessions"]
+    parse_session_players = ctx["parse_session_players"]
+    clear_all_caches = ctx["clear_all_caches"]
+    set_flash = ctx["set_flash"]
+
+    st.header("対局日管理")
+
+    st.info(f"今日の対局日（JST）: {today_str}")
+
+    if st.button("今日の対局日を作成 / 更新", width="stretch"):
+        create_session(today_str, book_target=active_book)
+        clear_all_caches()
+        refreshed_data = load_all_data_with_fallback(active_book)
+        refreshed_sessions = parse_sessions(refreshed_data)
+        today_labels = [
+            f"{d} (ID:{sid})" for sid, d in refreshed_sessions if d == today_str
+        ]
+        if today_labels:
+            st.session_state["pending_session_select"] = today_labels[0]
+        set_flash("success", f"{today_str} の対局日を用意しました")
+        st.rerun()
+
+    if sessions:
+        session_options = {f"{d} (ID:{sid})": sid for sid, d in sessions}
+        option_labels = list(session_options.keys())
+
+        if (
+            "session_manager_select" not in st.session_state
+            or st.session_state["session_manager_select"] not in session_options
+        ):
+            st.session_state["session_manager_select"] = (
+                default_session_label or option_labels[0]
+            )
+
+        selected_label = st.selectbox(
+            "対局日を選択",
+            option_labels,
+            key="session_manager_select",
+        )
+        session_id = session_options[selected_label]
+
+        players = parse_players(all_data)
+        current_members = parse_session_players(all_data, session_id)
+
+        if not players:
+            st.warning("先に「プレイヤー管理」からプレイヤーを登録してください")
+        else:
+            members = st.multiselect(
+                "その日の参加者（4人 / 8人 / 12人など全員選択可）",
+                players,
+                default=[m for m in current_members if m in players],
+                key=f"session_members_{session_id}",
+            )
+            if len(members) < 4:
+                st.caption(
+                    f"現在 {len(members)} 人選択中（半荘登録には4人以上必要です）"
+                )
+            elif len(members) > 4:
+                st.caption(
+                    f"現在 {len(members)} 人選択中（半荘登録画面で卓ごとの4人を選べます）"
+                )
+
+            if st.button(
+                "参加者を保存", type="primary", width="stretch"
+            ):
+                add_session_players(session_id, members, book_target=active_book)
+                st.session_state.pop(f"table_players_{session_id}", None)
+                st.session_state.pop(f"applied_table_{session_id}", None)
+                clear_all_caches()
+                set_flash("success", "参加者を保存しました")
+                st.rerun()
+    else:
+        st.caption("対局日がまだありません。上のボタンから作成してください。")
+
+
+def render_game_page(ctx: dict):
+    active_book = ctx["active_book"]
+    today_str = ctx["today_str"]
+    sessions = ctx["sessions"]
+    default_session_label = ctx["default_session_label"]
+    all_data = ctx["all_data"]
+    default_uma = ctx["default_uma"]
+    return_score = ctx["return_score"]
+    tobi_penalty = ctx["tobi_penalty"]
+    create_session = ctx["create_session"]
+    create_game = ctx["create_game"]
+    calc_points = ctx["calc_points"]
+    save_game_results_batch = ctx["save_game_results_batch"]
+    delete_game = ctx["delete_game"]
+    parse_players = ctx["parse_players"]
+    parse_session_players = ctx["parse_session_players"]
+    parse_session_results = ctx["parse_session_results"]
+    parse_daily_total = ctx["parse_daily_total"]
+    parse_games = ctx["parse_games"]
+    clear_all_caches = ctx["clear_all_caches"]
+    set_flash = ctx["set_flash"]
+
+    if not sessions:
+        st.warning("先に対局日を作成してください")
+        if st.button(
+            f"今日の対局日（{today_str}）を作成",
+            type="primary",
+            width="stretch",
+        ):
+            create_session(today_str, book_target=active_book)
+            clear_all_caches()
+            set_flash("success", f"{today_str} の対局日を作成しました")
+            st.rerun()
+        st.stop()
+
+    session_options = {f"{d} (ID:{sid})": sid for sid, d in sessions}
+    labels = list(session_options.keys())
+    default_idx = (
+        labels.index(default_session_label)
+        if default_session_label in labels
+        else 0
+    )
+
+    selected_label = st.selectbox(
+        "対局日",
+        labels,
+        index=default_idx,
+        key="hanchou_session_select",
+    )
+    session_id = session_options[selected_label]
+
+    session_members = parse_session_players(all_data, session_id)
+    all_registered = parse_players(all_data)
+    pool = session_members if session_members else all_registered
+
+    if len(pool) < 4:
+        st.warning("「対局日管理」で参加者を4人以上登録してください")
+        st.stop()
+
+    table_key = f"table_players_{session_id}"
+    last_applied_key = f"applied_table_{session_id}"
+    reset_scores_flag_key = f"reset_scores_{session_id}"
+
+    if len(pool) == 4:
+        st.session_state[table_key] = list(pool)
+    elif table_key in st.session_state:
+        valid_saved = [p for p in st.session_state[table_key] if p in pool]
+        if len(valid_saved) != 4:
+            st.session_state.pop(table_key, None)
+
+    if table_key not in st.session_state or len(st.session_state[table_key]) != 4:
+        st.subheader("この卓の4人を選択（最初に1回だけ選択）")
+        st.caption(
+            "選んだ4人は保持され、その後の点数入力・保存はこの4人で進みます。"
+        )
+        chosen_four = st.multiselect(
+            "打つ4人を選択（4人）",
+            pool,
+            max_selections=4,
+            key=f"pick_four_{session_id}",
+        )
+        if len(chosen_four) == 4:
+            if st.button(
+                "この4人で開始する", type="primary", width="stretch"
+            ):
+                st.session_state[table_key] = list(chosen_four)
+                st.session_state[last_applied_key] = None
+                st.rerun()
+        else:
+            st.info(f"あと {4 - len(chosen_four)} 人選んでください")
+        st.stop()
+
+    players = st.session_state[table_key]
+
+    # ウィジェット描画前にリセットフラグや卓変更の初期化を反映する
+    should_reset_scores = st.session_state.pop(reset_scores_flag_key, False)
+    if should_reset_scores or st.session_state.get(last_applied_key) != tuple(players):
+        for p in players:
+            st.session_state[f"score_100_{session_id}_{p}"] = 250
+        st.session_state[last_applied_key] = tuple(players)
+
+    top_info_col, top_btn_col, reset_btn_col = st.columns([3, 1, 1])
+    with top_info_col:
+        st.markdown(f"**現在の卓（4人）：** {' ／ '.join(players)}")
+    with top_btn_col:
+        if len(pool) > 4:
+            if st.button("4人変更", width="stretch"):
+                st.session_state.pop(table_key, None)
+                st.session_state[last_applied_key] = None
+                st.rerun()
+    with reset_btn_col:
+        if st.button("250に戻す", width="stretch"):
+            st.session_state[reset_scores_flag_key] = True
+            st.rerun()
+
+    st.subheader("半荘結果")
+    st.caption(
+        f"100点単位で入力（250 ＝ 25,000点、合計 1000）／ ウマ: {default_uma} ／ 返し: {return_score} ／ 飛び: ±{tobi_penalty}pt"
+    )
+
+    auto_last = st.checkbox(
+        "最後の1人を合計1000になるよう自動計算する",
+        value=True,
+        key=f"auto_last_{session_id}",
+    )
+
+    for p in players:
+        key = f"score_100_{session_id}_{p}"
+        if key not in st.session_state:
+            st.session_state[key] = 250
+
+    scores_100 = {}
+    if auto_last:
+        first_three = players[:3]
+        last_one = players[3]
+        col1, col2 = st.columns(2)
+
+        for i, p in enumerate(first_three):
+            target_col = col1 if i % 2 == 0 else col2
+            with target_col:
+                val = st.number_input(
+                    p,
+                    min_value=-200,
+                    max_value=2000,
+                    step=1,
+                    key=f"score_100_{session_id}_{p}",
+                )
+                scores_100[p] = val
+
+        rem_100 = 1000 - sum(scores_100.values())
+        scores_100[last_one] = rem_100
+
+        with col2:
+            st.metric(
+                label=f"{last_one}（自動計算）",
+                value=f"{rem_100}",
+                delta=f"{rem_100 * 100:,} 点",
+                delta_color="off",
+            )
+
+        if rem_100 < -100 or rem_100 > 1200:
+            st.warning(
+                f"{last_one} の自動計算値が {rem_100}（{rem_100 * 100:,}点）です。入力値を確認してください。"
+            )
+    else:
+        col1, col2 = st.columns(2)
+        for i, p in enumerate(players):
+            target_col = col1 if i % 2 == 0 else col2
+            with target_col:
+                val = st.number_input(
+                    p,
+                    min_value=-200,
+                    max_value=2000,
+                    step=1,
+                    key=f"score_100_{session_id}_{p}",
+                )
+                scores_100[p] = val
+
+    scores = {p: v * 100 for p, v in scores_100.items()}
+    total_100 = sum(scores_100.values())
+    diff_100 = 1000 - total_100
+
+    if total_100 == 1000:
+        st.success(f"現在合計：{total_100}（100,000点 OK）")
+    else:
+        st.error(f"現在合計：{total_100}（1000まであと {diff_100:+d}）")
+
+    tobi_players = [p for p, s in scores.items() if s < 0]
+    attacker = None
+    tobi_awarded_count = 0
+
+    if tobi_players:
+        st.warning(
+            "、".join(f"{p}（{scores[p]:,}点）" for p in tobi_players)
+            + " が箱下です"
+        )
+        candidates_attacker = [p for p in players if p not in tobi_players]
+        if candidates_attacker:
+            attacker = st.selectbox(
+                "飛ばしたプレイヤー",
+                candidates_attacker,
+                key=f"tobi_attacker_{session_id}",
+            )
+            no_award_players = st.multiselect(
+                "飛び賞がつかない箱下（ノーテン飛びなど）",
+                tobi_players,
+                default=[],
+                key=f"tobi_no_award_{session_id}",
+                help="ノーテンで飛んだ場合など、飛ばした側に飛び賞が入らない箱下を選択してください。",
+            )
+            tobi_awarded_count = sum(
+                1 for p in tobi_players if p not in no_award_players
+            )
+            st.caption(
+                f"飛び賞加算：{attacker} に +{tobi_penalty * tobi_awarded_count}pt（対象 {tobi_awarded_count} / {len(tobi_players)} 人）"
+            )
+
+    sorted_players = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+    rank_order = [p for p, _ in sorted_players]
+
+    score_groups = {}
+    for p, s in scores.items():
+        score_groups.setdefault(s, []).append(p)
+
+    for s, members in score_groups.items():
+        if len(members) >= 2:
+            st.warning(
+                f"{s:,}点（{s // 100}）で同点があります。上位から順に選んでください。"
+            )
+            chosen_order = st.multiselect(
+                f"{s:,}点の順位（上から順）",
+                members,
+                default=members,
+                key=f"tie_order_{session_id}_{s}",
+            )
+            ordered_group = chosen_order + [
+                m for m in members if m not in chosen_order
+            ]
+            indices = sorted(rank_order.index(m) for m in members)
+            for idx, m in zip(indices, ordered_group):
+                rank_order[idx] = m
+
+    if sum(scores.values()) == 100000:
+        preview_rows = calc_points(
+            scores,
+            rank_order,
+            attacker,
+            tobi_awarded_count=tobi_awarded_count,
+        )
+        with st.expander("計算プレビュー（順位・pt）", expanded=False):
+            prev_df = pd.DataFrame(
+                [
+                    {
+                        "順位": r["rank"],
+                        "プレイヤー": r["player"],
+                        "素点": f"{r['score']:,}",
+                        "pt": f"{r['point']:+d}",
+                    }
+                    for r in preview_rows
+                ]
+            )
+            st.dataframe(prev_df, hide_index=True, width="stretch")
+
+    if st.button("半荘を保存", type="primary", width="stretch"):
+        total = sum(scores.values())
+        if total != 100000:
+            st.error(f"合計点数が {total:,} 点です（100,000点にしてください）")
+        else:
+            game_id, round_no = create_game(session_id, book_target=active_book)
+            results = calc_points(
+                scores,
+                rank_order,
+                attacker,
+                tobi_awarded_count=tobi_awarded_count,
+            )
+            save_game_results_batch(game_id, results, book_target=active_book)
+            st.session_state[reset_scores_flag_key] = True
+            clear_all_caches()
+            set_flash("success", f"{round_no}回戦を保存しました")
+            st.rerun()
+
+    st.divider()
+    st.subheader("成績表")
+
+    rows = parse_session_results(all_data, session_id)
+    if rows:
+        df = pd.DataFrame(rows, columns=["回戦", "プレイヤー", "pt"])
+        table = df.pivot(
+            index="回戦", columns="プレイヤー", values="pt"
+        ).fillna(0)
+        table = table.astype(int)
+        table.loc["合計"] = table.sum()
+        st.dataframe(table, width="stretch")
+    else:
+        st.caption("まだ半荘結果がありません。")
+
+    st.subheader("この対局日のトータル")
+    totals = parse_daily_total(all_data, session_id)
+    if totals:
+        cols = st.columns(len(totals))
+        for col, (player, pt) in zip(cols, totals):
+            col.metric(player, f"{pt:+.0f}pt")
+
+    st.divider()
+    st.subheader("半荘削除")
+    games = parse_games(all_data, session_id)
+    if games:
+        game_dict = {f"{round_no}回戦": gid for gid, round_no in games}
+        target = st.selectbox(
+            "削除する半荘",
+            list(game_dict.keys()),
+            key=f"del_game_select_{session_id}",
+        )
+        confirm_del = st.checkbox(
+            "削除内容を確認しました", key="confirm_delete_game"
+        )
+        if st.button("削除実行", disabled=not confirm_del):
+            delete_game(game_dict[target], book_target=active_book)
+            clear_all_caches()
+            st.session_state.pop("confirm_delete_game", None)
+            set_flash("info", f"{target} を削除しました")
+            st.rerun()
+
+
+def render_win_page(ctx: dict):
+    active_book = ctx["active_book"]
+    sessions = ctx["sessions"]
+    default_session_label = ctx["default_session_label"]
+    all_data = ctx["all_data"]
+    yaku_df = ctx["yaku_df"]
+    dora_yaku = ctx["dora_yaku"]
+    special_yaku = ctx["special_yaku"]
+    fu_presets = ctx["fu_presets"]
+    quick_yaku_candidates = ctx["quick_yaku_candidates"]
+    calc_auto_han_from_master = ctx["calc_auto_han_from_master"]
+    delete_win = ctx["delete_win"]
+    parse_players = ctx["parse_players"]
+    parse_session_players = ctx["parse_session_players"]
+    parse_recent_wins = ctx["parse_recent_wins"]
+    clear_all_caches = ctx["clear_all_caches"]
+    set_flash = ctx["set_flash"]
+
+    st.header("和了登録")
+
+    all_players = parse_players(all_data)
+    if not all_players:
+        st.warning("先にプレイヤーを登録してください")
+        st.stop()
+
+    session_id = None
+    session_players = []
+    if sessions:
+        session_options = {"記録しない（通算扱い）": None} | {
+            f"{d} (ID:{sid})": sid for sid, d in sessions
+        }
+        labels = list(session_options.keys())
+        default_idx = (
+            labels.index(default_session_label)
+            if default_session_label in labels
+            else 0
+        )
+        selected_ses_label = st.selectbox(
+            "紐づける対局日",
+            labels,
+            index=default_idx,
+            key="win_session_select",
+        )
+        session_id = session_options[selected_ses_label]
+        if session_id is not None:
+            session_players = parse_session_players(all_data, session_id)
+
+    candidate_players = session_players if session_players else all_players
+
+    if st.session_state.pending_win is not None:
+        pending = st.session_state.pending_win
+        st.warning("これでいいですか？内容を確認してください。")
+
+        st.markdown(f"**和了者:** {pending['player']}")
+        st.markdown(f"**手牌状態:** {pending['hand_type']}")
+        if pending["win_type"] == "ツモ":
+            st.markdown("**和了方法:** ツモ（自摸）")
+        else:
+            st.markdown(
+                f"**和了方法:** ロン（放銃：**{pending['loser']}**）"
+            )
+        st.markdown(
+            f"**符 / 翻数:** {pending.get('fu', 30)} 符 ／ {pending.get('han', 0)} 翻"
+        )
+
+        st.markdown("**選んだ役・ドラ:**")
+        for yaku_name, cnt in pending["selected"].items():
+            if yaku_name in special_yaku:
+                st.write(f"- {yaku_name} × {cnt}")
+            else:
+                st.write(f"- {yaku_name}")
+
+        col_ok, col_back = st.columns(2)
+        with col_ok:
+            if st.button(
+                "はい、登録する",
+                type="primary",
+                width="stretch",
+                disabled=st.session_state.submitting_win,
+            ):
+                st.session_state["confirm_win_requested"] = True
+                st.rerun()
+
+        with col_back:
+            if st.button("修正する", width="stretch"):
+                st.session_state.pending_win = None
+                st.rerun()
+
+    else:
+        player = st.selectbox(
+            "和了したプレイヤー", candidate_players, key="win_player_select"
+        )
+
+        col_wt, col_ht = st.columns(2)
+        with col_wt:
+            win_type = st.segmented_control(
+                "和了方法",
+                ["ツモ", "ロン"],
+                default="ツモ",
+                key="win_type_ctrl",
+            )
+            if not win_type:
+                win_type = "ツモ"
+
+        with col_ht:
+            hand_type = st.segmented_control(
+                "門前 / 鳴き",
+                ["門前", "鳴き"],
+                default="門前",
+                key="hand_type_ctrl",
+            )
+            if not hand_type:
+                hand_type = "門前"
+
+        loser = None
+        if win_type == "ロン":
+            other_players = [p for p in candidate_players if p != player]
+            if not other_players:
+                st.error("放銃者を選択できる他のプレイヤーがいません")
+            else:
+                loser = st.segmented_control(
+                    "放銃したプレイヤー",
+                    other_players,
+                    default=other_players[0],
+                    key="win_loser_ctrl",
+                )
+                if not loser:
+                    loser = other_players[0]
+
+        st.divider()
+        selected = {}
+
+        st.subheader("ドラ（種類別に選択）")
+        d_cols = st.columns(3)
+        for col, d_name in zip(d_cols, dora_yaku):
+            with col:
+                d_checked = st.checkbox(d_name, key=f"dora_chk_{d_name}")
+                if d_checked:
+                    d_cnt = st.number_input(
+                        f"{d_name}の数",
+                        min_value=1,
+                        max_value=20,
+                        value=1,
+                        step=1,
+                        key=f"dora_cnt_{d_name}",
+                    )
+                    selected[d_name] = d_cnt
+
+        st.divider()
+
+        all_yaku_names = set(yaku_df["役名"].dropna().tolist())
+        quick_names = [
+            q
+            for q in quick_yaku_candidates
+            if q in all_yaku_names and q not in dora_yaku
+        ]
+
+        if quick_names:
+            st.subheader("よく使う役（クイック選択）")
+            q_col1, q_col2 = st.columns(2)
+            for i, name in enumerate(quick_names):
+                target_col = q_col1 if i % 2 == 0 else q_col2
+                q_key = f"quick_chk_{name}"
+                checked = target_col.checkbox(name, key=q_key)
+                if checked:
+                    if name in special_yaku:
+                        cnt = target_col.number_input(
+                            f"{name}の数",
+                            min_value=1,
+                            max_value=20,
+                            value=1,
+                            step=1,
+                            key=f"quick_cnt_{name}",
+                        )
+                        selected[name] = cnt
+                    else:
+                        selected[name] = 1
+
+        st.subheader("カテゴリ別すべての役")
+        categories = list(yaku_df["カテゴリ"].unique())
+        excluded_from_cat = set(quick_names) | set(dora_yaku)
+
+        for category in categories:
+            target = yaku_df[
+                (yaku_df["カテゴリ"] == category)
+                & (~yaku_df["役名"].isin(excluded_from_cat))
+            ]
+            if target.empty:
+                continue
+
+            with st.expander(category, expanded=False):
+                col1, col2 = st.columns(2)
+                for i, (_, row) in enumerate(target.iterrows()):
+                    name = row["役名"]
+                    target_col = col1 if i % 2 == 0 else col2
+                    chk_key = f"yaku_chk_{category}_{name}"
+                    cnt_key = f"yaku_cnt_{category}_{name}"
+                    checked = target_col.checkbox(name, key=chk_key)
+                    if checked:
+                        if name in special_yaku:
+                            cnt = target_col.number_input(
+                                f"{name}の数",
+                                min_value=1,
+                                max_value=20,
+                                value=1,
+                                step=1,
+                                key=cnt_key,
+                            )
+                            selected[name] = cnt
+                        else:
+                            selected[name] = 1
+
+        st.divider()
+        st.subheader("符・翻数")
+
+        fu_choice = st.segmented_control(
+            "符",
+            fu_presets,
+            default="30",
+            key="win_fu_preset",
+        )
+        if not fu_choice:
+            fu_choice = "30"
+
+        if fu_choice == "その他":
+            fu_val = int(
+                st.number_input(
+                    "符（手入力）",
+                    min_value=20,
+                    max_value=200,
+                    value=60,
+                    step=5,
+                    key="win_fu_custom",
+                )
+            )
+        else:
+            fu_val = int(fu_choice)
+
+        auto_han = calc_auto_han_from_master(
+            yaku_df, selected, hand_type=hand_type
+        )
+
+        edit_han_manual = st.checkbox(
+            "合計翻数を手入力で修正する",
+            value=False,
+            key="win_han_manual_chk",
+            help="自動計算と異なる場合や、手動で合計を調整したい場合にチェックしてください。",
+        )
+
+        if edit_han_manual:
+            han_val = int(
+                st.number_input(
+                    "合計翻数（手入力）",
+                    min_value=1,
+                    max_value=99,
+                    value=max(1, auto_han),
+                    step=1,
+                    key="win_han_custom",
+                )
+            )
+            st.caption(f"自動計算：{auto_han} 翻 → 修正後：{han_val} 翻")
+        else:
+            han_val = auto_han
+            st.metric(
+                label="翻数（自動計算）",
+                value=f"{han_val} 翻",
+                delta=f"{fu_val} 符 / {han_val} 翻",
+                delta_color="off",
+            )
+
+        if selected:
+            yaku_summary = "、".join(
+                f"{k}×{v}" if k in special_yaku else k
+                for k, v in selected.items()
+            )
+            detail_text = (
+                "ツモ" if win_type == "ツモ" else f"ロン（放銃：{loser}）"
+            )
+            st.info(
+                f"【{player} / {hand_type} / {detail_text} / {fu_val}符{han_val}翻】 {yaku_summary}"
+            )
+
+        if st.button(
+            "和了登録へ進む", type="primary", width="stretch"
+        ):
+            non_dora_selected = [k for k in selected if k not in dora_yaku]
+            if not selected:
+                st.error("役を選択してください")
+            elif not non_dora_selected:
+                st.error("ドラ以外の役を1つ以上選択してください")
+            elif win_type == "ロン" and not loser:
+                st.error("放銃したプレイヤーを選択してください")
+            else:
+                st.session_state.pending_win = {
+                    "player": player,
+                    "win_type": win_type,
+                    "hand_type": hand_type,
+                    "loser": loser,
+                    "selected": selected,
+                    "session_id": session_id,
+                    "fu": fu_val,
+                    "han": han_val,
+                }
+                st.rerun()
+
+    st.divider()
+    st.subheader("直近の和了履歴（取り消し可）")
+
+    f_col1, f_col2 = st.columns(2)
+    with f_col1:
+        hist_player = st.selectbox(
+            "履歴絞り込み（プレイヤー）",
+            ["全員"] + all_players,
+            key="win_hist_player",
+        )
+    with f_col2:
+        hist_type = st.selectbox(
+            "履歴絞り込み（和了方法）",
+            ["すべて", "ツモ", "ロン"],
+            key="win_hist_type",
+        )
+
+    recent_wins = parse_recent_wins(
+        all_data,
+        limit=15,
+        session_id=session_id,
+        player=hist_player,
+        win_type=hist_type,
+    )
+    if recent_wins:
+        for w in recent_wins:
+            y_text = "、".join(
+                f"{yn}×{yc}" if yn in special_yaku else yn
+                for yn, yc in w["yaku_list"]
+            )
+            method_text = (
+                "ツモ"
+                if w["win_type"] == "ツモ"
+                else f"ロン（放銃：{w['loser']}）"
+            )
+            fu_han_parts = []
+            if w.get("fu") is not None:
+                fu_han_parts.append(f"{w['fu']}符")
+            if w.get("han") is not None:
+                fu_han_parts.append(f"{w['han']}翻")
+            fu_han_str = (
+                f"（{' / '.join(fu_han_parts)}）" if fu_han_parts else ""
+            )
+
+            c1, c2 = st.columns([4, 1])
+            with c1:
+                st.write(
+                    f"**{w['player']}**（{w['hand_type']}・{method_text}）{fu_han_str} — {y_text}"
+                )
+                st.caption(w["timestamp"])
+            with c2:
+                if st.button("取消", key=f"del_win_{w['win_id']}"):
+                    delete_win(w["win_id"], book_target=active_book)
+                    clear_all_caches()
+                    set_flash("info", f"{w['player']} の和了を取り消しました")
+                    st.rerun()
+    else:
+        st.caption("該当する和了履歴はありません。")

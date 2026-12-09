@@ -6,7 +6,47 @@ import gspread
 import pandas as pd
 import streamlit as st
 
-from db_gsheet import *
+from ai_analyzer import analyze_play_style_with_ai
+from analytics import (
+    build_style_win_summary,
+    get_filtered_game_ids,
+    parse_all_player_stats_extended,
+    parse_cumulative_pt_trend,
+    parse_daily_point_matrix,
+    parse_daily_total,
+    parse_deal_in_matrix,
+    parse_games,
+    parse_games_detail_for_session_ids,
+    parse_head_to_head,
+    parse_players,
+    parse_recent_wins,
+    parse_session_players,
+    parse_session_results,
+    parse_sessions,
+    parse_win_detail_stats,
+    parse_yaku_stats,
+)
+from db_gsheet import (
+    DEFAULT_BOOK_NAME,
+    DEFAULT_UMA,
+    RETURN_SCORE,
+    TOBI_PENALTY,
+    add_player,
+    add_session_players,
+    build_excel_backup,
+    calc_points,
+    create_game,
+    create_session,
+    delete_game,
+    delete_win,
+    fetch_all_sheets_data,
+    init_db,
+    list_available_spreadsheets,
+    parse_wide_daily_summary_excel,
+    save_daily_summaries_batch,
+    save_game_results_batch,
+    save_win,
+)
 from master_loader import load_yaku_master
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -211,11 +251,48 @@ def reset_win_form_state():
     st.session_state["win_han_manual_chk"] = False
 
 
+# ウィジェット描画前に保留中の状態リセット・確定を処理する（StreamlitWidgetAlreadyInstantiatedError 防止）
+if st.session_state.pop("win_reset_requested", False):
+    reset_win_form_state()
+
+if "pending_win" not in st.session_state:
+    st.session_state.pending_win = None
+if "submitting_win" not in st.session_state:
+    st.session_state.submitting_win = False
+
+if st.session_state.pop("confirm_win_requested", False) and st.session_state.pending_win is not None:
+    pending = st.session_state.pending_win
+    st.session_state.submitting_win = True
+    try:
+        save_win(
+            pending["player"],
+            pending["selected"],
+            win_type=pending["win_type"],
+            loser=pending["loser"],
+            session_id=pending["session_id"],
+            hand_type=pending["hand_type"],
+            fu=pending.get("fu"),
+            han=pending.get("han"),
+            book_target=active_book,
+        )
+        clear_all_caches()
+        reset_win_form_state()
+        st.session_state.pending_win = None
+        set_flash("success", "和了を登録しました！")
+    finally:
+        st.session_state.submitting_win = False
+
 yaku_df = cached_yaku_master()
 all_data = load_all_data_with_fallback(active_book)
 today_str = get_today_jst_str()
 sessions = parse_sessions(all_data)
 default_session_label = pick_default_session_label(sessions, today_str)
+
+if "pending_session_select" in st.session_state:
+    pending_sel = st.session_state.pop("pending_session_select")
+    valid_labels = {f"{d} (ID:{sid})" for sid, d in sessions}
+    if pending_sel in valid_labels:
+        st.session_state["session_manager_select"] = pending_sel
 
 page = st.segmented_control(
     "メニュー",
@@ -276,7 +353,7 @@ elif page == "対局日管理":
             f"{d} (ID:{sid})" for sid, d in refreshed_sessions if d == today_str
         ]
         if today_labels:
-            st.session_state["session_manager_select"] = today_labels[0]
+            st.session_state["pending_session_select"] = today_labels[0]
         set_flash("success", f"{today_str} の対局日を用意しました")
         st.rerun()
 
@@ -376,6 +453,7 @@ elif page == "半荘登録":
 
     table_key = f"table_players_{session_id}"
     last_applied_key = f"applied_table_{session_id}"
+    reset_scores_flag_key = f"reset_scores_{session_id}"
 
     if len(pool) == 4:
         st.session_state[table_key] = list(pool)
@@ -408,7 +486,9 @@ elif page == "半荘登録":
 
     players = st.session_state[table_key]
 
-    if st.session_state.get(last_applied_key) != tuple(players):
+    # ウィジェット描画前にリセットフラグや卓変更の初期化を反映する
+    should_reset_scores = st.session_state.pop(reset_scores_flag_key, False)
+    if should_reset_scores or st.session_state.get(last_applied_key) != tuple(players):
         for p in players:
             st.session_state[f"score_100_{session_id}_{p}"] = 250
         st.session_state[last_applied_key] = tuple(players)
@@ -424,8 +504,7 @@ elif page == "半荘登録":
                 st.rerun()
     with reset_btn_col:
         if st.button("250に戻す", width="stretch"):
-            for p in players:
-                st.session_state[f"score_100_{session_id}_{p}"] = 250
+            st.session_state[reset_scores_flag_key] = True
             st.rerun()
 
     st.subheader("半荘結果")
@@ -589,8 +668,8 @@ elif page == "半荘登録":
                 tobi_awarded_count=tobi_awarded_count,
             )
             save_game_results_batch(game_id, results, book_target=active_book)
-            for p in players:
-                st.session_state[f"score_100_{session_id}_{p}"] = 250
+            # ウィジェット描画後に score_100_* を直接代入せず、次回の描画前リセットフラグを立てる
+            st.session_state[reset_scores_flag_key] = True
             clear_all_caches()
             set_flash("success", f"{round_no}回戦を保存しました")
             st.rerun()
@@ -633,7 +712,7 @@ elif page == "半荘登録":
         if st.button("削除実行", disabled=not confirm_del):
             delete_game(game_dict[target], book_target=active_book)
             clear_all_caches()
-            st.session_state.confirm_delete_game = False
+            st.session_state.pop("confirm_delete_game", None)
             set_flash("info", f"{target} を削除しました")
             st.rerun()
 
@@ -673,11 +752,6 @@ elif page == "和了登録":
 
     candidate_players = session_players if session_players else all_players
 
-    if "pending_win" not in st.session_state:
-        st.session_state.pending_win = None
-    if "submitting_win" not in st.session_state:
-        st.session_state.submitting_win = False
-
     if st.session_state.pending_win is not None:
         pending = st.session_state.pending_win
         st.warning("これでいいですか？内容を確認してください。")
@@ -709,25 +783,7 @@ elif page == "和了登録":
                 width="stretch",
                 disabled=st.session_state.submitting_win,
             ):
-                st.session_state.submitting_win = True
-                try:
-                    save_win(
-                        pending["player"],
-                        pending["selected"],
-                        win_type=pending["win_type"],
-                        loser=pending["loser"],
-                        session_id=pending["session_id"],
-                        hand_type=pending["hand_type"],
-                        fu=pending.get("fu"),
-                        han=pending.get("han"),
-                        book_target=active_book,
-                    )
-                    clear_all_caches()
-                    reset_win_form_state()
-                    st.session_state.pending_win = None
-                    set_flash("success", "和了を登録しました！")
-                finally:
-                    st.session_state.submitting_win = False
+                st.session_state["confirm_win_requested"] = True
                 st.rerun()
 
         with col_back:
@@ -1235,6 +1291,48 @@ elif page == "分析":
                 st.dataframe(cnt_df, width="stretch")
         else:
             st.caption("相性データを表示するための半荘データがまだありません。")
+
+        st.divider()
+        st.subheader("🤖 AIで打ち方・勝率の傾向を分析")
+        st.caption(
+            "門前/鳴き・ツモ/ロン・ドラ平均・主な役などの打ち方指標と、1着率・平均順位・累計ptの傾向を分析します。"
+        )
+
+        style_summary_rows = build_style_win_summary(
+            all_data,
+            players,
+            allowed_game_ids=allowed_gids,
+            include_daily_summary=include_daily_summary,
+        )
+
+        with st.expander("AIに渡す集計データを確認", expanded=False):
+            st.dataframe(
+                pd.DataFrame(style_summary_rows),
+                hide_index=True,
+                width="stretch",
+            )
+
+        ai_result_key = f"ai_style_analysis_{active_book}_{selected_scope}"
+        if st.button(
+            "🤖 打ち方と勝率の傾向をAI分析する",
+            type="primary",
+            width="stretch",
+            key="run_ai_style_analysis_btn",
+        ):
+            gemini_key = st.secrets.get("GEMINI_API_KEY", "")
+            with st.spinner("打ち方と勝率の傾向を分析中..."):
+                analysis_md, used_ai = analyze_play_style_with_ai(
+                    style_summary_rows,
+                    scope_label=selected_scope,
+                    api_key=gemini_key,
+                )
+                st.session_state[ai_result_key] = (analysis_md, used_ai)
+
+        if ai_result_key in st.session_state:
+            saved_md, saved_used_ai = st.session_state[ai_result_key]
+            if saved_used_ai:
+                st.success(f"AI分析完了（対象: {selected_scope}）")
+            st.markdown(saved_md)
 
     with main_tab_yaku:
         filter_options = {"全期間（通算）": None} | {
