@@ -6,7 +6,46 @@ import gspread
 import pandas as pd
 import streamlit as st
 
-from db_gsheet import *
+from ai_analyzer import analyze_play_style_with_ai
+from analytics import (
+    build_style_win_summary,
+    get_filtered_game_ids,
+    parse_all_player_stats_extended,
+    parse_cumulative_pt_trend,
+    parse_daily_point_matrix,
+    parse_daily_total,
+    parse_deal_in_matrix,
+    parse_games,
+    parse_games_detail_for_session_ids,
+    parse_head_to_head,
+    parse_players,
+    parse_recent_wins,
+    parse_session_players,
+    parse_session_results,
+    parse_sessions,
+    parse_win_detail_stats,
+    parse_yaku_stats,
+)
+from db_gsheet import (
+    DEFAULT_BOOK_NAME,
+    RETURN_SCORE,
+    TOBI_PENALTY,
+    DEFAULT_UMA,
+    add_player,
+    add_session_players,
+    build_excel_backup,
+    calc_points,
+    create_game,
+    create_session,
+    delete_game,
+    delete_win,
+    fetch_all_sheets_data,
+    init_db,
+    parse_wide_daily_summary_excel,
+    save_daily_summaries_batch,
+    save_game_results_batch,
+    save_win,
+)
 from master_loader import load_yaku_master
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -1235,6 +1274,48 @@ elif page == "分析":
                 st.dataframe(cnt_df, width="stretch")
         else:
             st.caption("相性データを表示するための半荘データがまだありません。")
+
+        st.divider()
+        st.subheader("🤖 AIで打ち方・勝率の傾向を分析")
+        st.caption(
+            "門前/鳴き・ツモ/ロン・ドラ平均・主な役などの打ち方指標と、1着率・平均順位・累計ptの傾向を分析します。"
+        )
+
+        style_summary_rows = build_style_win_summary(
+            all_data,
+            players,
+            allowed_game_ids=allowed_gids,
+            include_daily_summary=include_daily_summary,
+        )
+
+        with st.expander("AIに渡す集計データを確認", expanded=False):
+            st.dataframe(
+                pd.DataFrame(style_summary_rows),
+                hide_index=True,
+                width="stretch",
+            )
+
+        ai_result_key = f"ai_style_analysis_{active_book}_{selected_scope}"
+        if st.button(
+            "🤖 打ち方と勝率の傾向をAI分析する",
+            type="primary",
+            width="stretch",
+            key="run_ai_style_analysis_btn",
+        ):
+            gemini_key = st.secrets.get("GEMINI_API_KEY", "")
+            with st.spinner("打ち方と勝率の傾向を分析中..."):
+                analysis_md, used_ai = analyze_play_style_with_ai(
+                    style_summary_rows,
+                    scope_label=selected_scope,
+                    api_key=gemini_key,
+                )
+                st.session_state[ai_result_key] = (analysis_md, used_ai)
+
+        if ai_result_key in st.session_state:
+            saved_md, saved_used_ai = st.session_state[ai_result_key]
+            if saved_used_ai:
+                st.success(f"AI分析完了（対象: {selected_scope}）")
+            st.markdown(saved_md)
 
     with main_tab_yaku:
         filter_options = {"全期間（通算）": None} | {
