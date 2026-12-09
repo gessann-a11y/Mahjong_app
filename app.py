@@ -1019,8 +1019,68 @@ elif page == "分析":
             "縦：対戦日 ／ 横：プレイヤー。対戦日の行をクリックすると、その日の半荘詳細が表示されます。"
         )
 
+        all_date_strs = [
+            r[1].strip()
+            for r in all_data.get("sessions", [])[1:]
+            if len(r) >= 2 and r[1].strip()
+        ] + [
+            r[0].strip()
+            for r in all_data.get("daily_summaries", [])[1:]
+            if len(r) >= 1 and r[0].strip()
+        ]
+        available_years = sorted(
+            {d[:4] for d in all_date_strs if len(d) >= 4 and d[:4].isdigit()},
+            reverse=True,
+        )
+
+        matrix_filter_mode = st.segmented_control(
+            "対戦日別ポイント表の期間",
+            ["全期間", "年指定", "期間指定"],
+            default="全期間",
+            key="daily_matrix_filter_mode",
+        )
+        if not matrix_filter_mode:
+            matrix_filter_mode = "全期間"
+
+        selected_matrix_year = None
+        matrix_date_from = None
+        matrix_date_to = None
+
+        if matrix_filter_mode == "年指定":
+            if available_years:
+                selected_matrix_year = st.selectbox(
+                    "対象年",
+                    available_years,
+                    key="daily_matrix_year",
+                )
+            else:
+                st.caption("対象となる年データがありません。")
+        elif matrix_filter_mode == "期間指定":
+            p_col1, p_col2 = st.columns(2)
+            with p_col1:
+                d_from = st.date_input(
+                    "開始日",
+                    value=None,
+                    key="daily_matrix_date_from",
+                )
+            with p_col2:
+                d_to = st.date_input(
+                    "終了日",
+                    value=None,
+                    key="daily_matrix_date_to",
+                )
+            if d_from:
+                matrix_date_from = d_from.strftime("%Y-%m-%d")
+            if d_to:
+                matrix_date_to = d_to.strftime("%Y-%m-%d")
+
         matrix_df, session_id_by_label = parse_daily_point_matrix(
-            all_data, players, allowed_game_ids=allowed_gids
+            all_data,
+            players,
+            allowed_game_ids=allowed_gids,
+            year=selected_matrix_year,
+            date_from=matrix_date_from,
+            date_to=matrix_date_to,
         )
 
         if not matrix_df.empty:
@@ -1055,7 +1115,7 @@ elif page == "分析":
                         "「合計」行が選択されています。詳細を見たい対戦日の行をクリックしてください。"
                     )
         else:
-            st.caption("対戦結果データがまだありません。")
+            st.caption("指定条件に一致する対戦結果データがまだありません。")
 
         st.divider()
         st.subheader("全プレイヤー成績比較（順位分布・飛び・最高記録）")

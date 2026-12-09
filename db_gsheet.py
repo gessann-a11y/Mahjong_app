@@ -732,7 +732,43 @@ def get_filtered_game_ids(
     return [item[0] for item in ordered]
 
 
-def parse_daily_point_matrix(all_data, players, allowed_game_ids=None):
+def _match_date_filter(
+    d_str: str,
+    year: str | int | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+) -> bool:
+    if not d_str:
+        return False
+
+    d_from = _normalize_excel_date(date_from) if date_from else ""
+    d_to = _normalize_excel_date(date_to) if date_to else ""
+
+    # 開始日・終了日のいずれかが指定されている場合は期間フィルタを適用
+    if d_from or d_to:
+        if d_from and d_str < d_from:
+            return False
+        if d_to and d_str > d_to:
+            return False
+        return True
+
+    # 期間指定がない場合は年フィルタを適用
+    if year is not None and str(year).strip() not in ("", "すべて", "All"):
+        target_year = str(year).strip()
+        if not d_str.startswith(f"{target_year}-"):
+            return False
+
+    return True
+
+
+def parse_daily_point_matrix(
+    all_data,
+    players,
+    allowed_game_ids=None,
+    year: str | int | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+):
     session_rows = all_data.get("sessions", [])
     game_rows = all_data.get("games", [])
     result_rows = all_data.get("game_results", [])
@@ -773,7 +809,14 @@ def parse_daily_point_matrix(all_data, players, allowed_game_ids=None):
     if not is_filtered_by_games:
         all_dates |= set(summary_by_date.keys())
 
-    sorted_dates = sorted(all_dates, reverse=True)
+    # 年 または 期間 で日付を絞り込み
+    filtered_dates = [
+        d_str
+        for d_str in all_dates
+        if _match_date_filter(d_str, year=year, date_from=date_from, date_to=date_to)
+    ]
+
+    sorted_dates = sorted(filtered_dates, reverse=True)
     records = []
     session_id_by_label: dict[str, list[int]] = {}
 
