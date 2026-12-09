@@ -14,9 +14,10 @@ def _mask_api_key(api_key: str) -> str:
 def _build_rule_based_fallback(
     summary_rows: list[dict[str, Any]],
     reason_notice: str,
+    mode: str = "style",
 ) -> str:
     """
-    APIキー未設定または外部APIエラー時に表示する集計値ベースの簡易スタイル整理。
+    APIキー未設定または外部APIエラー時に表示する集計値ベースの簡易コメント。
     """
     lines = [reason_notice, ""]
 
@@ -24,7 +25,25 @@ def _build_rule_based_fallback(
         lines.append(
             "まだ半荘または和了のデータが少ないため、記録が増えると傾向が見えやすくなります。"
         )
-        return "\n".join(lines)
+        return "\n\n".join(lines)
+
+    if mode == "session_review":
+        for row in summary_rows:
+            player = row.get("プレイヤー", "不明")
+            games = int(row.get("半荘数", 0) or 0)
+            total_pt = row.get("累計pt", 0)
+            avg_rank = row.get("平均順位", 0.0)
+            first_cnt = int(row.get("1着数", 0) or 0)
+            fourth_cnt = int(row.get("4着数", 0) or 0)
+            pt_str = (
+                f"{total_pt:+g}pt"
+                if isinstance(total_pt, (int, float))
+                else f"{total_pt}pt"
+            )
+            lines.append(
+                f"**{player}**：{pt_str}（{games}半荘・平均順位 {avg_rank:.2f}・1着 {first_cnt}回 / 4着 {fourth_cnt}回）"
+            )
+        return "\n\n".join(lines)
 
     for row in summary_rows:
         player = row.get("プレイヤー", "不明")
@@ -79,9 +98,12 @@ def analyze_play_style_with_ai(
     scope_label: str = "全期間",
     api_key: str = "",
     model_name: str = "gemini-3.5-flash-lite",
+    mode: str = "style",
+    extra_context: dict[str, Any] | None = None,
 ) -> tuple[str, bool]:
     """
-    集計データから打ち方・勝率の傾向をGemini APIで分析する。
+    集計データから打ち方・勝率の傾向、または対局日の振り返りをGemini APIで分析する。
+    mode: "style"（打ち方・勝率傾向）または "session_review"（対局日ごとの振り返り）
     戻り値: (表示用Markdown文字列, 本番AI分析が成功したかどうかのbool)
     """
     clean_key = (api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
@@ -92,14 +114,14 @@ def analyze_play_style_with_ai(
             "> **診断情報:** `st.secrets[\"GEMINI_API_KEY\"]` から値が取得できませんでした。"
             "Secrets の保存状態とアプリの再起動を確認してください。"
         )
-        return _build_rule_based_fallback(summary_rows, notice), False
+        return _build_rule_based_fallback(summary_rows, notice, mode=mode), False
 
-    if not summary_rows:
+    if not summary_rows and not extra_context:
         notice = (
             f"※ 集計対象（{scope_label}）のデータが空のため、簡易表示になっています。\n"
             f"> **診断情報:** APIキー読み込み OK（{_mask_api_key(clean_key)}）"
         )
-        return _build_rule_based_fallback(summary_rows, notice), False
+        return _build_rule_based_fallback(summary_rows, notice, mode=mode), False
 
     try:
         from google import genai
@@ -108,9 +130,29 @@ def analyze_play_style_with_ai(
             "※ `google-genai` ライブラリの読み込みに失敗したため、簡易コメントを表示しています。\n"
             f"> **エラー詳細 (`{type(import_err).__name__}`):** {import_err}"
         )
-        return _build_rule_based_fallback(summary_rows, notice), False
+        return _build_rule_based_fallback(summary_rows, notice, mode=mode), False
 
-    prompt = f"""あなたは麻雀の戦績・データ分析アシスタントです。
+    if mode == "session_review":
+        payload = {
+            "対象対局日": scope_label,
+            "プレイヤー別成績": summary_rows,
+            "対局日詳細": extra_context or {},
+        }
+        prompt = f"""あなたは麻雀の対局振り返り・感想戦アシスタントです。
+以下は「{scope_label}」の対局結果と和了・放銃・高打点データです。
+
+データ(JSON):
+{json.dumps(payload, ensure_ascii=False, indent=2)}
+
+感想戦やグループ共有で盛り上がるように、日本語でわかりやすく振り返りレポートを作成してください。
+1. **今日のハイライト・勝因まとめ**（誰がどう活躍したか、トップや高打点・飛び/飛ばしなどの見どころ）
+2. **プレイヤー別の今日の動き**（成績・順位・ツモ/ロン・鳴き/放銃などから見えたポイント）
+3. **次回に向けた一言アドバイス**（2〜3点、明るく前向きに）
+
+※ データが少ない項目は無理に断定せず事実ベースでまとめてください。
+"""
+    else:
+        prompt = f"""あなたは麻雀の戦績・データ分析アシスタントです。
 以下は「{scope_label}」における各プレイヤーの成績および打ち方指標の集計データです。
 
 集計データ(JSON):
@@ -165,4 +207,4 @@ def analyze_play_style_with_ai(
             f"> - **エラー種別:** `{type(api_err).__name__}`\n"
             f"> - **エラー内容:** `{err_detail}`"
         )
-        return _build_rule_based_fallback(summary_rows, notice), False
+        return _build_rule_based_fallback(summary_rows, notice, mode=mode), False

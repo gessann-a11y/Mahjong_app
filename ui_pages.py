@@ -215,7 +215,6 @@ def render_game_page(ctx: dict):
 
     players = st.session_state[table_key]
 
-    # ウィジェット描画前にリセットフラグや卓変更の初期化を反映する
     should_reset_scores = st.session_state.pop(reset_scores_flag_key, False)
     if should_reset_scores or st.session_state.get(last_applied_key) != tuple(players):
         for p in players:

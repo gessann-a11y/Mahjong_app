@@ -11,6 +11,10 @@ def render_analysis_page(ctx: dict):
     all_data = ctx["all_data"]
     default_book_name = ctx["default_book_name"]
     analyze_play_style_with_ai = ctx["analyze_play_style_with_ai"]
+    create_new_spreadsheet_book = ctx["create_new_spreadsheet_book"]
+    compute_form_streaks_and_mvp = ctx["compute_form_streaks_and_mvp"]
+    extract_high_score_wins = ctx["extract_high_score_wins"]
+    build_session_review_payload = ctx["build_session_review_payload"]
     list_available_spreadsheets = ctx["list_available_spreadsheets"]
     fetch_all_sheets_data = ctx["fetch_all_sheets_data"]
     parse_wide_daily_summary_excel = ctx["parse_wide_daily_summary_excel"]
@@ -37,8 +41,8 @@ def render_analysis_page(ctx: dict):
         st.warning("プレイヤーが登録されていません。")
         st.stop()
 
-    main_tab_results, main_tab_yaku = st.tabs(
-        ["対戦結果（ポイント）", "和了・役分析"]
+    main_tab_results, main_tab_yaku, main_tab_manage = st.tabs(
+        ["対戦結果（ポイント）", "和了・役分析", "データ管理"]
     )
 
     with main_tab_results:
@@ -76,6 +80,25 @@ def render_analysis_page(ctx: dict):
                     all_data, session_id=matched_sid
                 )
 
+        # ① 直近調子・連勝/連敗ストリーク・ラス回避率・月間MVP
+        st.subheader("🔥 直近調子・連勝/連敗・月間MVP")
+        form_info = compute_form_streaks_and_mvp(all_data, players, recent_n=5)
+        if form_info["mvp_player"]:
+            mvp_p = form_info["mvp_player"]
+            mvp_m = form_info["mvp_month"]
+            mvp_pt = form_info["mvp_pt"]
+            mvp_firsts = form_info["mvp_firsts"]
+            st.success(
+                f"🏆 **月間MVP（{mvp_m}）：{mvp_p}**（月間 {mvp_pt:+.0f}pt ／ 1着 {mvp_firsts}回）"
+            )
+        else:
+            st.caption("月間MVPを表示するための半荘データがまだありません。")
+
+        form_df = pd.DataFrame(form_info["table_rows"])
+        if not form_df.empty:
+            st.dataframe(form_df, hide_index=True, width="stretch")
+
+        st.divider()
         st.subheader("対戦日別ポイント表")
         st.caption(
             "縦：対戦日 ／ 横：プレイヤー。対戦日の行をクリックすると、その日の半荘詳細が表示されます。"
@@ -252,49 +275,122 @@ def render_analysis_page(ctx: dict):
         else:
             st.caption("相性データを表示するための半荘データがまだありません。")
 
+        # ② AI分析（打ち方・勝率傾向 ＋ 対局日ごとの振り返りレポート）
         st.divider()
-        st.subheader("🤖 AIで打ち方・勝率の傾向を分析")
-        st.caption(
-            "門前/鳴き・ツモ/ロン・ドラ平均・主な役などの打ち方指標と、1着率・平均順位・累計ptの傾向を分析します。"
-        )
+        st.subheader("🤖 AI分析（打ち方傾向・対局日振り返り）")
 
-        style_summary_rows = build_style_win_summary(
-            all_data,
-            players,
-            allowed_game_ids=allowed_gids,
-            include_daily_summary=include_daily_summary,
+        ai_mode_choice = st.segmented_control(
+            "AI分析モード",
+            ["打ち方・勝率の傾向", "対局日の振り返り"],
+            default="打ち方・勝率の傾向",
+            key="ai_analysis_mode_ctrl",
         )
+        if not ai_mode_choice:
+            ai_mode_choice = "打ち方・勝率の傾向"
 
-        with st.expander("AIに渡す集計データを確認", expanded=False):
-            st.dataframe(
-                pd.DataFrame(style_summary_rows),
-                hide_index=True,
-                width="stretch",
+        if ai_mode_choice == "対局日の振り返り":
+            if sessions:
+                session_map = {f"{d} (ID:{sid})": sid for sid, d in sessions}
+                target_day_label = st.selectbox(
+                    "振り返る対局日を選択",
+                    list(session_map.keys()),
+                    key="ai_review_session_select",
+                )
+                target_sid = session_map[target_day_label]
+                review_rows, review_extra = build_session_review_payload(
+                    all_data, players, target_sid, target_day_label
+                )
+                with st.expander("AIに渡す対局日データを確認", expanded=False):
+                    st.dataframe(
+                        pd.DataFrame(review_rows),
+                        hide_index=True,
+                        width="stretch",
+                    )
+
+                ai_result_key = (
+                    f"ai_session_review_{active_book}_{target_day_label}"
+                )
+                if st.button(
+                    "📝 この対局日の振り返りレポートをAI作成",
+                    type="primary",
+                    width="stretch",
+                    key="run_ai_session_review_btn",
+                ):
+                    gemini_key = st.secrets.get("GEMINI_API_KEY", "")
+                    with st.spinner("対局日の振り返りレポートを作成中..."):
+                        analysis_md, used_ai = analyze_play_style_with_ai(
+                            review_rows,
+                            scope_label=target_day_label,
+                            api_key=gemini_key,
+                            mode="session_review",
+                            extra_context=review_extra,
+                        )
+                        st.session_state[ai_result_key] = (analysis_md, used_ai)
+
+                if ai_result_key in st.session_state:
+                    saved_md, saved_used_ai = st.session_state[ai_result_key]
+                    if saved_used_ai:
+                        st.success(f"対局日振り返り完了（{target_day_label}）")
+                    st.markdown(saved_md)
+            else:
+                st.caption("振り返り対象の対局日がまだありません。")
+        else:
+            st.caption(
+                "門前/鳴き・ツモ/ロン・ドラ平均などの打ち方指標と、1着率・平均順位・累計ptの傾向を分析します。"
+            )
+            style_summary_rows = build_style_win_summary(
+                all_data,
+                players,
+                allowed_game_ids=allowed_gids,
+                include_daily_summary=include_daily_summary,
             )
 
-        ai_result_key = f"ai_style_analysis_{active_book}_{selected_scope}"
-        if st.button(
-            "🤖 打ち方と勝率の傾向をAI分析する",
-            type="primary",
-            width="stretch",
-            key="run_ai_style_analysis_btn",
-        ):
-            gemini_key = st.secrets.get("GEMINI_API_KEY", "")
-            with st.spinner("打ち方と勝率の傾向を分析中..."):
-                analysis_md, used_ai = analyze_play_style_with_ai(
-                    style_summary_rows,
-                    scope_label=selected_scope,
-                    api_key=gemini_key,
+            with st.expander("AIに渡す集計データを確認", expanded=False):
+                st.dataframe(
+                    pd.DataFrame(style_summary_rows),
+                    hide_index=True,
+                    width="stretch",
                 )
-                st.session_state[ai_result_key] = (analysis_md, used_ai)
 
-        if ai_result_key in st.session_state:
-            saved_md, saved_used_ai = st.session_state[ai_result_key]
-            if saved_used_ai:
-                st.success(f"AI分析完了（対象: {selected_scope}）")
-            st.markdown(saved_md)
+            ai_result_key = (
+                f"ai_style_analysis_{active_book}_{selected_scope}"
+            )
+            if st.button(
+                "🤖 打ち方と勝率の傾向をAI分析する",
+                type="primary",
+                width="stretch",
+                key="run_ai_style_analysis_btn",
+            ):
+                gemini_key = st.secrets.get("GEMINI_API_KEY", "")
+                with st.spinner("打ち方と勝率の傾向を分析中..."):
+                    analysis_md, used_ai = analyze_play_style_with_ai(
+                        style_summary_rows,
+                        scope_label=selected_scope,
+                        api_key=gemini_key,
+                        mode="style",
+                    )
+                    st.session_state[ai_result_key] = (analysis_md, used_ai)
+
+            if ai_result_key in st.session_state:
+                saved_md, saved_used_ai = st.session_state[ai_result_key]
+                if saved_used_ai:
+                    st.success(f"AI分析完了（対象: {selected_scope}）")
+                st.markdown(saved_md)
 
     with main_tab_yaku:
+        # ③ 役満・高打点（5翻＝満貫以上・役満）ハイライト一覧
+        st.subheader("✨ 役満・高打点ハイライト（満貫以上 / 5翻〜）")
+        high_wins = extract_high_score_wins(all_data, min_han=5)
+        if high_wins:
+            st.dataframe(
+                pd.DataFrame(high_wins), hide_index=True, width="stretch"
+            )
+        else:
+            st.caption(
+                "5翻（満貫）以上または役満の和了データがまだありません。"
+            )
+
+        st.divider()
         filter_options = {"全期間（通算）": None} | {
             f"{d} (ID:{sid})": sid for sid, d in sessions
         }
@@ -303,8 +399,8 @@ def render_analysis_page(ctx: dict):
         )
         filter_session_id = filter_options[selected_filter_label]
 
-        sub_personal, sub_matrix, sub_manage = st.tabs(
-            ["個人和了・役", "放銃相性・全体", "データ管理"]
+        sub_personal, sub_matrix = st.tabs(
+            ["個人和了・役", "放銃相性・全体"]
         )
 
         with sub_personal:
@@ -409,55 +505,43 @@ def render_analysis_page(ctx: dict):
             else:
                 st.caption("ロン和了のデータがまだありません。")
 
-        with sub_manage:
-            st.subheader("接続先スプレッドシートの選択")
-            st.caption(
-                f"現在接続中：**{active_book}**（サービスアカウントと共有されたスプレッドシートを選択またはURL/名前指定できます）"
-            )
+    with main_tab_manage:
+        # ④ スプレッドシート新規作成ボタン
+        st.subheader("✨ 新しいスプレッドシートを作成")
+        st.caption(
+            "シーズン・月・メンバー別などで新しい戦績スプレッドシートを自動作成し、そのまま接続先を切り替えられます。"
+        )
 
-            available_books = list_available_spreadsheets()
-            book_titles = [b["title"] for b in available_books]
-            if default_book_name not in book_titles:
-                book_titles = [default_book_name] + book_titles
+        new_book_title = st.text_input(
+            "新しいスプレッドシート名",
+            value=f"雀譜_{today_str[:7]}",
+            placeholder="例：雀譜_2027年1月リーグ",
+            key="new_spreadsheet_title_input",
+        )
+        share_target_email = st.text_input(
+            "共有先メールアドレス（任意・自分のGoogleドライブに表示したい場合）",
+            placeholder="例：yourname@gmail.com",
+            key="new_spreadsheet_share_email",
+        )
 
-            choice_options = book_titles + [
-                "URLまたはスプレッドシート名を直接入力"
-            ]
-            current_choice = (
-                active_book
-                if active_book in book_titles
-                else "URLまたはスプレッドシート名を直接入力"
-            )
-            selected_choice = st.selectbox(
-                "スプレッドシートを選択",
-                choice_options,
-                index=choice_options.index(current_choice),
-                key="manage_book_choice",
-            )
-
-            target_book_input = selected_choice
-            if selected_choice == "URLまたはスプレッドシート名を直接入力":
-                custom_val = st.text_input(
-                    "スプレッドシート名 または URL",
-                    value="" if active_book in book_titles else active_book,
-                    placeholder="例：麻雀戦績DB_2026下期 または https://docs.google.com/spreadsheets/d/...",
-                    key="manage_custom_book_input",
-                )
-                target_book_input = custom_val.strip()
-
-            if st.button(
-                "✅ このスプレッドシートに切り替える",
-                type="primary",
-                width="stretch",
-            ):
-                if not target_book_input:
-                    st.error("スプレッドシート名またはURLを入力してください。")
-                else:
-                    try:
-                        switched_data = fetch_all_sheets_data(target_book_input)
-                        st.session_state.active_spreadsheet = target_book_input
-                        st.session_state.last_good_all_data[target_book_input] = (
-                            switched_data
+        if st.button(
+            "✨ 新しいスプレッドシートを作成して切替",
+            type="primary",
+            width="stretch",
+            key="create_new_spreadsheet_btn",
+        ):
+            if not new_book_title.strip():
+                st.error("スプレッドシート名を入力してください。")
+            else:
+                try:
+                    with st.spinner("スプレッドシートを作成中..."):
+                        created = create_new_spreadsheet_book(
+                            new_book_title.strip(),
+                            share_email=share_target_email.strip(),
+                        )
+                        st.session_state.active_spreadsheet = created["title"]
+                        st.session_state["last_created_sheet_url"] = created.get(
+                            "url", ""
                         )
                         for k in list(st.session_state.keys()):
                             if k.startswith("table_players_") or k.startswith(
@@ -467,112 +551,183 @@ def render_analysis_page(ctx: dict):
                         clear_all_caches()
                         set_flash(
                             "success",
-                            f"接続先を「{target_book_input}」に切り替えました",
+                            f"「{created['title']}」を作成して切り替えました！",
                         )
                         st.rerun()
-                    except Exception as e:
-                        st.error(
-                            f"切り替えに失敗しました。共有権限やシート構成（8シート）を確認してください。\n詳細: {e}"
-                        )
-
-            st.divider()
-            st.subheader("過去の日次合計pt（横並びExcel）を取り込む")
-            st.caption(
-                "1列目に日付、横列にプレイヤーごとの日次合計ptが並んだExcelを取り込み、日次ポイント表・累計に合算します。"
-            )
-
-            uploaded_excel = st.file_uploader(
-                "日次合計ptのExcelファイルを選択（.xlsx / .xls）",
-                type=["xlsx", "xls"],
-                key="wide_daily_excel_uploader",
-            )
-
-            if uploaded_excel is not None:
-                raw_bytes = uploaded_excel.getvalue()
-                excel_book = pd.ExcelFile(io.BytesIO(raw_bytes))
-                chosen_sheet = st.selectbox(
-                    "取り込むシートを選択",
-                    excel_book.sheet_names,
-                    key="wide_daily_excel_sheet",
-                )
-
-                preview_df = pd.read_excel(
-                    io.BytesIO(raw_bytes), sheet_name=chosen_sheet
-                )
-                st.dataframe(
-                    preview_df.head(15), hide_index=True, width="stretch"
-                )
-
-                col_candidates = [str(c).strip() for c in preview_df.columns]
-                selected_date_col = st.selectbox(
-                    "日付が入っている列を選択",
-                    col_candidates,
-                    index=0,
-                    key="wide_daily_date_col",
-                )
-
-                parsed_records, detected_players, detected_dates = (
-                    parse_wide_daily_summary_excel(
-                        raw_bytes,
-                        sheet_name=chosen_sheet,
-                        date_col=selected_date_col,
-                    )
-                )
-
-                st.info(
-                    f"検出日数：{len(detected_dates)}日 ／ プレイヤー列：{len(detected_players)}人（{', '.join(detected_players)}） ／ 保存対象レコード：{len(parsed_records)}件"
-                )
-
-                registered_set = set(players)
-                unregistered = [
-                    p for p in detected_players if p not in registered_set
-                ]
-                if unregistered:
-                    st.warning(
-                        "未登録のプレイヤー名が含まれています（先に「プレイヤー管理」へ追加すると成績表の列にも表示されます）："
-                        + "、".join(unregistered)
+                except Exception as create_err:
+                    st.error(
+                        f"スプレッドシートの作成に失敗しました。Google Drive API が有効か、権限を確認してください。\n詳細: {create_err}"
                     )
 
-                if parsed_records:
-                    if st.button(
-                        "📥 日次合計ptをスプレッドシートに反映する",
-                        type="primary",
-                        width="stretch",
-                        key="save_wide_daily_summary_btn",
-                    ):
-                        save_daily_summaries_batch(
-                            parsed_records,
-                            source="excel_wide_import",
-                            book_target=active_book,
-                        )
-                        clear_all_caches()
-                        set_flash(
-                            "success",
-                            f"日次合計pt（{len(detected_dates)}日分・{len(parsed_records)}件）を反映しました",
-                        )
-                        st.rerun()
-                else:
-                    st.warning("有効な日付・ポイントデータが見つかりませんでした。")
-
-            st.divider()
-            st.subheader("バックアップ・最新化")
-            st.caption(
-                "全8シートのデータをExcel形式でダウンロードできます。"
-            )
-            excel_bytes = build_excel_backup(all_data)
-            st.download_button(
-                label="📥 全戦績データをExcelでダウンロード",
-                data=excel_bytes,
-                file_name=f"janpu_backup_{active_book}_{today_str}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                width="stretch",
+        if st.session_state.get("last_created_sheet_url"):
+            st.markdown(
+                f"🔗 作成したスプレッドシートを開く: [Google スプレッドシート]({st.session_state['last_created_sheet_url']})"
             )
 
-            st.divider()
-            if st.button(
-                "🔄 スプレッドシートから最新データを再取得",
-                width="stretch",
-            ):
-                clear_all_caches()
-                set_flash("info", "最新データを読み込みました")
-                st.rerun()
+        st.divider()
+        st.subheader("接続先スプレッドシートの選択")
+        st.caption(
+            f"現在接続中：**{active_book}**（サービスアカウントと共有されたスプレッドシートを選択またはURL/名前指定できます）"
+        )
+
+        available_books = list_available_spreadsheets()
+        book_titles = [b["title"] for b in available_books]
+        if default_book_name not in book_titles:
+            book_titles = [default_book_name] + book_titles
+
+        choice_options = book_titles + [
+            "URLまたはスプレッドシート名を直接入力"
+        ]
+        current_choice = (
+            active_book
+            if active_book in book_titles
+            else "URLまたはスプレッドシート名を直接入力"
+        )
+        selected_choice = st.selectbox(
+            "スプレッドシートを選択",
+            choice_options,
+            index=choice_options.index(current_choice),
+            key="manage_book_choice",
+        )
+
+        target_book_input = selected_choice
+        if selected_choice == "URLまたはスプレッドシート名を直接入力":
+            custom_val = st.text_input(
+                "スプレッドシート名 または URL",
+                value="" if active_book in book_titles else active_book,
+                placeholder="例：麻雀戦績DB_2026下期 または https://docs.google.com/spreadsheets/d/...",
+                key="manage_custom_book_input",
+            )
+            target_book_input = custom_val.strip()
+
+        if st.button(
+            "✅ このスプレッドシートに切り替える",
+            type="primary",
+            width="stretch",
+        ):
+            if not target_book_input:
+                st.error("スプレッドシート名またはURLを入力してください。")
+            else:
+                try:
+                    switched_data = fetch_all_sheets_data(target_book_input)
+                    st.session_state.active_spreadsheet = target_book_input
+                    st.session_state.last_good_all_data[target_book_input] = (
+                        switched_data
+                    )
+                    for k in list(st.session_state.keys()):
+                        if k.startswith("table_players_") or k.startswith(
+                            "applied_table_"
+                        ):
+                            st.session_state.pop(k, None)
+                    clear_all_caches()
+                    set_flash(
+                        "success",
+                        f"接続先を「{target_book_input}」に切り替えました",
+                    )
+                    st.rerun()
+                except Exception as e:
+                    st.error(
+                        f"切り替えに失敗しました。共有権限やシート構成（8シート）を確認してください。\n詳細: {e}"
+                    )
+
+        st.divider()
+        st.subheader("過去の日次合計pt（横並びExcel）を取り込む")
+        st.caption(
+            "1列目に日付、横列にプレイヤーごとの日次合計ptが並んだExcelを取り込み、日次ポイント表・累計に合算します。"
+        )
+
+        uploaded_excel = st.file_uploader(
+            "日次合計ptのExcelファイルを選択（.xlsx / .xls）",
+            type=["xlsx", "xls"],
+            key="wide_daily_excel_uploader",
+        )
+
+        if uploaded_excel is not None:
+            raw_bytes = uploaded_excel.getvalue()
+            excel_book = pd.ExcelFile(io.BytesIO(raw_bytes))
+            chosen_sheet = st.selectbox(
+                "取り込むシートを選択",
+                excel_book.sheet_names,
+                key="wide_daily_excel_sheet",
+            )
+
+            preview_df = pd.read_excel(
+                io.BytesIO(raw_bytes), sheet_name=chosen_sheet
+            )
+            st.dataframe(
+                preview_df.head(15), hide_index=True, width="stretch"
+            )
+
+            col_candidates = [str(c).strip() for c in preview_df.columns]
+            selected_date_col = st.selectbox(
+                "日付が入っている列を選択",
+                col_candidates,
+                index=0,
+                key="wide_daily_date_col",
+            )
+
+            parsed_records, detected_players, detected_dates = (
+                parse_wide_daily_summary_excel(
+                    raw_bytes,
+                    sheet_name=chosen_sheet,
+                    date_col=selected_date_col,
+                )
+            )
+
+            st.info(
+                f"検出日数：{len(detected_dates)}日 ／ プレイヤー列：{len(detected_players)}人（{', '.join(detected_players)}） ／ 保存対象レコード：{len(parsed_records)}件"
+            )
+
+            registered_set = set(players)
+            unregistered = [
+                p for p in detected_players if p not in registered_set
+            ]
+            if unregistered:
+                st.warning(
+                    "未登録のプレイヤー名が含まれています（先に「プレイヤー管理」へ追加すると成績表の列にも表示されます）："
+                    + "、".join(unregistered)
+                )
+
+            if parsed_records:
+                if st.button(
+                    "📥 日次合計ptをスプレッドシートに反映する",
+                    type="primary",
+                    width="stretch",
+                    key="save_wide_daily_summary_btn",
+                ):
+                    save_daily_summaries_batch(
+                        parsed_records,
+                        source="excel_wide_import",
+                        book_target=active_book,
+                    )
+                    clear_all_caches()
+                    set_flash(
+                        "success",
+                        f"日次合計pt（{len(detected_dates)}日分・{len(parsed_records)}件）を反映しました",
+                    )
+                    st.rerun()
+            else:
+                st.warning("有効な日付・ポイントデータが見つかりませんでした。")
+
+        st.divider()
+        st.subheader("バックアップ・最新化")
+        st.caption(
+            "全8シートのデータをExcel形式でダウンロードできます。"
+        )
+        excel_bytes = build_excel_backup(all_data)
+        st.download_button(
+            label="📥 全戦績データをExcelでダウンロード",
+            data=excel_bytes,
+            file_name=f"janpu_backup_{active_book}_{today_str}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            width="stretch",
+        )
+
+        st.divider()
+        if st.button(
+            "🔄 スプレッドシートから最新データを再取得",
+            width="stretch",
+        ):
+            clear_all_caches()
+            set_flash("info", "最新データを読み込みました")
+            st.rerun()
