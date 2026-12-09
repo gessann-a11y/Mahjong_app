@@ -196,6 +196,9 @@ def show_flash():
         st.session_state.flash = None
 
 
+YAKUMAN_HAN = 13
+
+
 def calc_auto_han_from_master(
     yaku_df: pd.DataFrame,
     selected: dict[str, int],
@@ -203,6 +206,7 @@ def calc_auto_han_from_master(
 ) -> int:
     """
     役名 / 門前 / 鳴き 列を持つ yaku_df から翻数を自動計算する。
+    カテゴリが「役満」の役は13翻として扱う。
     役牌・ドラ・赤ドラ・裏ドラは枚数（cnt）に応じて加算する。
     """
     if not selected:
@@ -210,12 +214,23 @@ def calc_auto_han_from_master(
 
     col_name = "鳴き" if hand_type == "鳴き" else "門前"
     han_lookup: dict[str, int] = {}
+    yakuman_names: set[str] = set()
 
     if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns:
+        has_category = "カテゴリ" in yaku_df.columns
         for _, row in yaku_df.iterrows():
             y_name = str(row.get("役名", "")).strip()
             if not y_name:
                 continue
+
+            category_val = (
+                str(row.get("カテゴリ", "")).strip() if has_category else ""
+            )
+            if "役満" in category_val:
+                yakuman_names.add(y_name)
+                han_lookup[y_name] = YAKUMAN_HAN
+                continue
+
             raw_val = (
                 row.get(col_name)
                 if col_name in yaku_df.columns
@@ -227,7 +242,9 @@ def calc_auto_han_from_master(
     total_han = 0
     for name, cnt in selected.items():
         count_val = int(cnt)
-        if name in DORA_YAKU:
+        if name in yakuman_names:
+            total_han += YAKUMAN_HAN * max(1, count_val)
+        elif name in DORA_YAKU:
             total_han += count_val
         elif name == "役牌":
             base_yakuhai = han_lookup.get("役牌", 1)
