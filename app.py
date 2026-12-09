@@ -41,6 +41,7 @@ from db_gsheet import (
     delete_win,
     fetch_all_sheets_data,
     init_db,
+    list_available_spreadsheets,
     parse_wide_daily_summary_excel,
     save_daily_summaries_batch,
     save_game_results_batch,
