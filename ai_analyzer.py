@@ -1,99 +1,124 @@
-import pandas as pd
-
-try:
-    from google import genai
-except Exception:
-    genai = None
-
-DEFAULT_MODEL_NAME = "gemini-2.5-flash"
+import json
+import os
+from typing import Any
 
 
-def _build_rule_based_fallback(summary_rows: list[dict], scope_label: str) -> str:
-    """APIキー未設定や呼び出し失敗時でも使える統計ベースの簡易コメント"""
+def _mask_api_key(api_key: str) -> str:
+    clean = (api_key or "").strip()
+    if not clean:
+        return "未設定（空）"
+    prefix = clean[:4] if len(clean) >= 4 else clean
+    return f"{prefix}...（{len(clean)}文字）"
+
+
+def _build_rule_based_fallback(
+    summary_rows: list[dict[str, Any]],
+    reason_notice: str,
+) -> str:
+    """
+    APIキー未設定または外部APIエラー時に表示する集計値ベースの簡易スタイル整理。
+    """
+    lines = [reason_notice, ""]
+
     if not summary_rows:
-        return "分析対象となるプレイヤーデータがありません。"
-
-    df = pd.DataFrame(summary_rows)
-    lines = [
-        f"### 簡易スタイル整理（{scope_label}）",
-        "※ `GEMINI_API_KEY` 未設定または外部APIエラーのため、集計値ベースの簡易コメントを表示しています。",
-        "",
-    ]
-
-    active_df = df[(df["半荘数"] > 0) | (df["和了数"] > 0)]
-    if active_df.empty:
-        lines.append("まだ半荘または和了のデータが少ないため、記録が増えると傾向が見えやすくなります。")
+        lines.append(
+            "まだ半荘または和了のデータが少ないため、記録が増えると傾向が見えやすくなります。"
+        )
         return "\n".join(lines)
 
-    for _, row in active_df.iterrows():
-        p = row["プレイヤー"]
-        furo_rate = float(row.get("鳴き率%", 0.0))
-        tsumo_rate = float(row.get("ツモ率%", 0.0))
-        avg_dora = float(row.get("平均ドラ枚数", 0.0))
-        first_rate = float(row.get("1着率%", 0.0))
-        avg_rank = float(row.get("平均順位", 0.0))
-        total_pt = int(row.get("累計pt", 0))
+    for row in summary_rows:
+        player = row.get("プレイヤー", "不明")
+        games = int(row.get("半荘数", 0) or 0)
+        wins = int(row.get("和了数", 0) or 0)
+        total_pt = row.get("累計pt", 0)
+        first_rate = row.get("1着率(%)", 0.0)
+        avg_rank = row.get("平均順位", 0.0)
+        furo_rate = row.get("鳴き率(%)", 0.0)
+        tsumo_rate = row.get("ツモ率(%)", 0.0)
+        avg_dora = row.get("平均ドラ枚数", 0.0)
 
-        style_tags = []
-        if furo_rate >= 45.0:
-            style_tags.append("鳴き仕掛け多め・回転重視")
-        elif row.get("和了数", 0) > 0:
-            style_tags.append("門前主体・手役/リーチ重視")
+        tags: list[str] = []
+        if games == 0 and wins == 0:
+            tags.append("記録蓄積中")
+        else:
+            if wins > 0:
+                if furo_rate >= 45.0:
+                    tags.append("仕掛け多めの鳴き主体")
+                elif furo_rate <= 20.0:
+                    tags.append("門前主体・手役/リーチ重視")
+                else:
+                    tags.append("門前・鳴きバランス型")
 
-        if avg_dora >= 1.5:
-            style_tags.append("ドラ絡みの打点意識高め")
-        elif row.get("和了数", 0) > 0:
-            style_tags.append("手役・速度ベース")
+                if avg_dora >= 1.2:
+                    tags.append("ドラ絡みの高打点志向")
+                else:
+                    tags.append("手役・速度ベース")
 
-        if tsumo_rate >= 55.0 and row.get("和了数", 0) > 0:
-            style_tags.append("ツモ比率高め")
+                if tsumo_rate >= 45.0:
+                    tags.append("ツモ比率高め")
+            else:
+                tags.append("記録蓄積中")
 
-        style_desc = "／".join(style_tags) if style_tags else "記録蓄積中"
+        style_label = "／".join(tags)
+        pt_str = f"{total_pt:+g}pt" if isinstance(total_pt, (int, float)) else f"{total_pt}pt"
         lines.append(
-            f"- **{p}**：{style_desc}（累計 `{total_pt:+d}pt`、1着率 `{first_rate:.1f}%`、平均順位 `{avg_rank:.2f}`、鳴き率 `{furo_rate:.1f}%`、平均ドラ `{avg_dora:.2f}`枚）"
+            f"**{player}**：{style_label}"
+            f"（累計 {pt_str}、1着率 {first_rate:.1f}%、平均順位 {avg_rank:.2f}、"
+            f"鳴き率 {furo_rate:.1f}%、平均ドラ {avg_dora:.2f}枚）"
         )
 
-    return "\n".join(lines)
+    return "\n\n".join(lines)
 
 
 def analyze_play_style_with_ai(
-    summary_rows: list[dict],
+    summary_rows: list[dict[str, Any]],
     scope_label: str = "全期間",
-    api_key: str | None = None,
-    model_name: str = DEFAULT_MODEL_NAME,
+    api_key: str = "",
+    model_name: str = "gemini-2.5-flash",
 ) -> tuple[str, bool]:
     """
-    打ち方指標と成績サマリをもとに、AIで打ち方・勝率の傾向や相関考察を生成する。
-
-    Returns:
-        (analysis_markdown, used_ai): 生成テキストと、実際にGemini APIを使ったかどうかの真偽値
+    集計データから打ち方・勝率の傾向をGemini APIで分析する。
+    戻り値: (表示用Markdown文字列, 本番AI分析が成功したかどうかのbool)
     """
+    clean_key = (api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
+
+    if not clean_key:
+        notice = (
+            "※ `GEMINI_API_KEY` が未設定（空）のため、集計値ベースの簡易コメントを表示しています。\n"
+            "> **診断情報:** `st.secrets[\"GEMINI_API_KEY\"]` から値が取得できませんでした。"
+            "Secrets の保存状態とアプリの再起動を確認してください。"
+        )
+        return _build_rule_based_fallback(summary_rows, notice), False
+
     if not summary_rows:
-        return "分析対象となるデータがありません。", False
+        notice = (
+            f"※ 集計対象（{scope_label}）のデータが空のため、簡易表示になっています。\n"
+            f"> **診断情報:** APIキー読み込み OK（{_mask_api_key(clean_key)}）"
+        )
+        return _build_rule_based_fallback(summary_rows, notice), False
 
-    clean_key = (api_key or "").strip()
-    if not clean_key or genai is None:
-        return _build_rule_based_fallback(summary_rows, scope_label), False
+    try:
+        from google import genai
+    except Exception as import_err:
+        notice = (
+            "※ `google-genai` ライブラリの読み込みに失敗したため、簡易コメントを表示しています。\n"
+            f"> **エラー詳細 (`{type(import_err).__name__}`):** {import_err}"
+        )
+        return _build_rule_based_fallback(summary_rows, notice), False
 
-    summary_table_text = pd.DataFrame(summary_rows).to_string(index=False)
+    prompt = f"""あなたは麻雀の戦績・データ分析アシスタントです。
+以下は「{scope_label}」における各プレイヤーの成績および打ち方指標の集計データです。
 
-    prompt = f"""
-あなたは麻雀の戦績・打ち方分析アシスタントです。
-以下の集計データ（集計対象: {scope_label}）をもとに、「打ち方の傾向（門前/鳴き、ツモ/ロン、ドラ・役による打点傾向）」と「勝率・順位・累計ptとの関係（相関・傾向）」を分析してください。
+集計データ(JSON):
+{json.dumps(summary_rows, ensure_ascii=False, indent=2)}
 
-【分析の視点】
-- 鳴き率が高いプレイヤー・門前率が高いプレイヤーで、1着率や平均順位、累計ptにどのような違いが出ているか
-- 平均ドラ枚数や主な役から見た「高打点狙い／手役・速度重視」の傾向と成績の結びつき
-- サンプル数（半荘数・和了数）が少ない場合は、偶然の偏り可能性があることも率直に補足する
+以下の観点で、日本語でわかりやすく分析コメントを作成してください。
+1. **打ち方と勝率・収支の全体傾向**（門前/鳴き・ツモ/ロン・ドラ平均と、1着率・平均順位・累計ptの関係）
+2. **プレイヤー別の特徴と強み・課題**（データが登録されているプレイヤーを中心に、具体的な数値を交えてコメント）
+3. **今後の対局に向けた注目ポイント**（2〜3点）
 
-【出力構成】
-1. **打ち方と勝率・収支の全体傾向**
-2. **プレイヤー別の打ち方タイプとポイント・順位への影響**
-3. **次の対局での注目ポイント**
-
-【集計データ】
-{summary_table_text}
-""".strip()
+※ 和了数が0または半荘数が少ないプレイヤーについては、無理に断定せず「データ蓄積中」と補足してください。
+"""
 
     try:
         client = genai.Client(api_key=clean_key)
@@ -101,13 +126,18 @@ def analyze_play_style_with_ai(
             model=model_name,
             contents=prompt,
         )
-        text = (response.text or "").strip()
-        if not text:
-            return _build_rule_based_fallback(summary_rows, scope_label), False
-        return text, True
-    except Exception as e:
-        fallback_text = _build_rule_based_fallback(summary_rows, scope_label)
-        return (
-            f"{fallback_text}\n\n> ⚠️ AI分析の呼び出し中にエラーが発生したため簡易表示に切り替えました: `{e}`",
-            False,
+        result_text = (getattr(response, "text", None) or "").strip()
+        if not result_text:
+            raise ValueError("Gemini API から空のレスポンスが返されました。")
+        return result_text, True
+
+    except Exception as api_err:
+        err_detail = str(api_err).strip() or repr(api_err)
+        notice = (
+            "⚠️ **Gemini API の呼び出しでエラーが発生したため、簡易コメントに切り替えました。**\n"
+            f"> - **読み込み済みキー:** `{_mask_api_key(clean_key)}`\n"
+            f"> - **使用モデル:** `{model_name}`\n"
+            f"> - **エラー種別:** `{type(api_err).__name__}`\n"
+            f"> - **エラー内容:** `{err_detail}`"
         )
+        return _build_rule_based_fallback(summary_rows, notice), False
