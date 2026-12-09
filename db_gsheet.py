@@ -147,7 +147,7 @@ def get_gspread_client():
     return gspread.authorize(creds)
 
 
-@st.cache_data(ttl=120)
+@st.cache_data(ttl=300)
 def list_available_spreadsheets() -> list[dict]:
     """サービスアカウントからアクセス可能なスプレッドシート一覧を返す"""
     client = get_gspread_client()
@@ -181,6 +181,11 @@ def open_target_book(book_target: str | None = None):
     return client.open(target)
 
 
+def get_worksheet(sheet_name: str, book_target: str | None = None):
+    book = open_target_book(book_target)
+    return book.worksheet(sheet_name)
+
+
 def get_worksheets(book_target: str | None = None):
     book = open_target_book(book_target)
     return {name: book.worksheet(name) for name in REQUIRED_SHEETS}
@@ -201,8 +206,32 @@ def now_jst_str() -> str:
 
 
 def fetch_all_sheets_data(book_target: str | None = None):
-    ws_map = get_worksheets(book_target)
-    return {name: ws_map[name].get_all_values() for name in REQUIRED_SHEETS}
+    """
+    全シートの値を可能な限り1回の batch_get リクエストでまとめて取得し、
+    Read requests のクォータ消費を抑える。
+    """
+    book = open_target_book(book_target)
+    ranges = [f"{name}!A:Z" for name in REQUIRED_SHEETS]
+
+    try:
+        resp = book.values_batch_get(ranges)
+        value_ranges = resp.get("valueRanges", []) if isinstance(resp, dict) else []
+        result = {name: [] for name in REQUIRED_SHEETS}
+
+        for idx, name in enumerate(REQUIRED_SHEETS):
+            if idx < len(value_ranges):
+                vals = value_ranges[idx].get("values", [])
+                result[name] = vals if isinstance(vals, list) else []
+        return result
+    except Exception:
+        # batch_get 非対応や一部シート欠損等のフォールバック
+        fallback = {}
+        for name in REQUIRED_SHEETS:
+            try:
+                fallback[name] = book.worksheet(name).get_all_values()
+            except Exception:
+                fallback[name] = []
+        return fallback
 
 
 @st.cache_data(show_spinner=False)
@@ -285,8 +314,7 @@ def save_daily_summaries_batch(
     """
     if not records:
         return
-    ws_map = get_worksheets(book_target)
-    ws = ws_map["daily_summaries"]
+    ws = get_worksheet("daily_summaries", book_target)
     rows = ws.get_all_values()
     header = rows[0] if rows else ["date", "player", "point", "source"]
 
@@ -330,13 +358,13 @@ def parse_daily_summary_by_date(all_data: dict) -> dict[str, dict[str, float]]:
 
 
 # ------------------------
-# 書き込み・削除系（シート参照を集約）
+# 書き込み・削除系（必要シートのみ取得）
 # ------------------------
 def add_player(name, book_target: str | None = None):
     clean_name = str(name).strip()
     if not clean_name:
         return
-    ws = get_worksheets(book_target)["players"]
+    ws = get_worksheet("players", book_target)
     existing = [
         r[0].strip() for r in ws.get_all_values()[1:] if r and r[0].strip()
     ]
@@ -345,7 +373,7 @@ def add_player(name, book_target: str | None = None):
 
 
 def create_session(play_date, book_target: str | None = None):
-    ws = get_worksheets(book_target)["sessions"]
+    ws = get_worksheet("sessions", book_target)
     rows = ws.get_all_values()
     target_date = str(play_date).strip()
     for r in rows[1:]:
@@ -359,7 +387,7 @@ def add_session_players(session_id, players, book_target: str | None = None):
     sid_target = _safe_int(session_id)
     if sid_target is None:
         return
-    ws = get_worksheets(book_target)["session_players"]
+    ws = get_worksheet("session_players", book_target)
     rows = ws.get_all_values()
     header = rows[0] if rows else ["session_id", "player"]
     keep = []
@@ -379,7 +407,7 @@ def add_session_players(session_id, players, book_target: str | None = None):
 
 def create_game(session_id, book_target: str | None = None):
     sid_target = _safe_int(session_id)
-    ws = get_worksheets(book_target)["games"]
+    ws = get_worksheet("games", book_target)
     rows = ws.get_all_values()
     game_id = _next_id_from_rows(rows, 0)
     round_no = (
@@ -397,7 +425,7 @@ def create_game(session_id, book_target: str | None = None):
 def save_game_results_batch(game_id, results, book_target: str | None = None):
     if not results:
         return
-    ws = get_worksheets(book_target)["game_results"]
+    ws = get_worksheet("game_results", book_target)
     rows = _sanitize_rows(
         [
             [game_id, row["player"], row["score"], row["rank"], row["point"]]
@@ -411,9 +439,9 @@ def delete_game(game_id, book_target: str | None = None):
     target_id = _safe_int(game_id)
     if target_id is None:
         return
-    ws_map = get_worksheets(book_target)
+    book = open_target_book(book_target)
 
-    g_ws = ws_map["games"]
+    g_ws = book.worksheet("games")
     g_rows = g_ws.get_all_values()
     if g_rows:
         g_header = g_rows[0]
@@ -424,7 +452,7 @@ def delete_game(game_id, book_target: str | None = None):
         ]
         _replace_sheet_rows(g_ws, g_header, g_keep)
 
-    r_ws = ws_map["game_results"]
+    r_ws = book.worksheet("game_results")
     r_rows = r_ws.get_all_values()
     if r_rows:
         r_header = r_rows[0]
@@ -447,9 +475,9 @@ def save_win(
     han=None,
     book_target: str | None = None,
 ):
-    ws_map = get_worksheets(book_target)
-    ev_ws = ws_map["win_events"]
-    yk_ws = ws_map["win_yaku"]
+    book = open_target_book(book_target)
+    ev_ws = book.worksheet("win_events")
+    yk_ws = book.worksheet("win_yaku")
 
     ev_rows = ev_ws.get_all_values()
     win_id = _next_id_from_rows(ev_rows, 0)
@@ -486,9 +514,9 @@ def delete_win(win_id, book_target: str | None = None):
     target_id = str(win_id).strip()
     if not target_id:
         return
-    ws_map = get_worksheets(book_target)
+    book = open_target_book(book_target)
 
-    e_ws = ws_map["win_events"]
+    e_ws = book.worksheet("win_events")
     e_rows = e_ws.get_all_values()
     if e_rows:
         e_header = e_rows[0]
@@ -497,7 +525,7 @@ def delete_win(win_id, book_target: str | None = None):
         ]
         _replace_sheet_rows(e_ws, e_header, e_keep)
 
-    y_ws = ws_map["win_yaku"]
+    y_ws = book.worksheet("win_yaku")
     y_rows = y_ws.get_all_values()
     if y_rows:
         y_header = y_rows[0]
@@ -744,7 +772,6 @@ def _match_date_filter(
     d_from = _normalize_excel_date(date_from) if date_from else ""
     d_to = _normalize_excel_date(date_to) if date_to else ""
 
-    # 開始日・終了日のいずれかが指定されている場合は期間フィルタを適用
     if d_from or d_to:
         if d_from and d_str < d_from:
             return False
@@ -752,7 +779,6 @@ def _match_date_filter(
             return False
         return True
 
-    # 期間指定がない場合は年フィルタを適用
     if year is not None and str(year).strip() not in ("", "すべて", "All"):
         target_year = str(year).strip()
         if not d_str.startswith(f"{target_year}-"):
@@ -809,7 +835,6 @@ def parse_daily_point_matrix(
     if not is_filtered_by_games:
         all_dates |= set(summary_by_date.keys())
 
-    # 年 または 期間 で日付を絞り込み
     filtered_dates = [
         d_str
         for d_str in all_dates

@@ -2,6 +2,7 @@ from datetime import datetime
 import io
 from zoneinfo import ZoneInfo
 
+import gspread
 import pandas as pd
 import streamlit as st
 
@@ -19,6 +20,9 @@ st.set_page_config(
 
 if "active_spreadsheet" not in st.session_state:
     st.session_state.active_spreadsheet = DEFAULT_BOOK_NAME
+
+if "last_good_all_data" not in st.session_state:
+    st.session_state.last_good_all_data = {}
 
 active_book = st.session_state.active_spreadsheet
 
@@ -71,14 +75,56 @@ def pick_default_session_label(
     return f"{latest_date} (ID:{latest_sid})"
 
 
-@st.cache_data(ttl=120)
+@st.cache_data(ttl=300)
 def cached_yaku_master():
     return load_yaku_master()
 
 
-@st.cache_data(ttl=60)
-def cached_all_data(book_target: str):
+@st.cache_data(ttl=180)
+def _fetch_all_data_cached(book_target: str):
     return fetch_all_sheets_data(book_target)
+
+
+def load_all_data_with_fallback(book_target: str) -> dict:
+    """
+    通常はキャッシュ経由で取得し、429等のAPIエラー時は直前の正常データへフォールバックする。
+    """
+    cache_store = st.session_state.setdefault("last_good_all_data", {})
+    try:
+        data = _fetch_all_data_cached(book_target)
+        cache_store[book_target] = data
+        return data
+    except gspread.exceptions.APIError as e:
+        err_text = str(e)
+        fallback_data = cache_store.get(book_target)
+        if "429" in err_text or "Quota exceeded" in err_text:
+            if fallback_data is not None:
+                st.warning(
+                    "Google Sheets の読み取り回数制限（429）に達したため、直前のキャッシュデータを表示しています。1〜2分ほど時間を置いてから最新データを再取得してください。"
+                )
+                return fallback_data
+            st.error(
+                "Google Sheets の読み取り回数制限（429）に達しました。1〜2分ほど待ってから画面を更新してください。"
+            )
+            st.stop()
+        if fallback_data is not None:
+            st.warning(
+                "Google Sheets との通信で一時的なエラーが発生したため、直前のキャッシュデータを表示しています。"
+            )
+            return fallback_data
+        st.error(
+            "Google Sheets への接続に失敗しました。共有権限やシート名を確認してください。"
+        )
+        st.stop()
+    except Exception as e:
+        fallback_data = cache_store.get(book_target)
+        if fallback_data is not None:
+            st.warning(
+                f"データ取得中に問題が発生したため、直前のキャッシュデータを表示しています。（詳細: {e}）"
+            )
+            return fallback_data
+        st.error(f"データの読み込みに失敗しました。\n詳細: {e}")
+        st.stop()
 
 
 def clear_all_caches():
@@ -166,7 +212,7 @@ def reset_win_form_state():
 
 
 yaku_df = cached_yaku_master()
-all_data = cached_all_data(active_book)
+all_data = load_all_data_with_fallback(active_book)
 today_str = get_today_jst_str()
 sessions = parse_sessions(all_data)
 default_session_label = pick_default_session_label(sessions, today_str)
@@ -192,7 +238,7 @@ if page == "プレイヤー管理":
     with st.form("add_player_form", clear_on_submit=True):
         player_name = st.text_input("プレイヤー名", placeholder="例：田中")
         submitted = st.form_submit_button(
-            "追加", type="primary", use_container_width=True
+            "追加", type="primary", width="stretch"
         )
         if submitted:
             name_clean = player_name.strip()
@@ -221,10 +267,10 @@ elif page == "対局日管理":
 
     st.info(f"今日の対局日（JST）: {today_str}")
 
-    if st.button("今日の対局日を作成 / 更新", use_container_width=True):
+    if st.button("今日の対局日を作成 / 更新", width="stretch"):
         create_session(today_str, book_target=active_book)
         clear_all_caches()
-        refreshed_data = cached_all_data(active_book)
+        refreshed_data = load_all_data_with_fallback(active_book)
         refreshed_sessions = parse_sessions(refreshed_data)
         today_labels = [
             f"{d} (ID:{sid})" for sid, d in refreshed_sessions if d == today_str
@@ -275,7 +321,7 @@ elif page == "対局日管理":
                 )
 
             if st.button(
-                "参加者を保存", type="primary", use_container_width=True
+                "参加者を保存", type="primary", width="stretch"
             ):
                 add_session_players(session_id, members, book_target=active_book)
                 st.session_state.pop(f"table_players_{session_id}", None)
@@ -296,7 +342,7 @@ elif page == "半荘登録":
         if st.button(
             f"今日の対局日（{today_str}）を作成",
             type="primary",
-            use_container_width=True,
+            width="stretch",
         ):
             create_session(today_str, book_target=active_book)
             clear_all_caches()
@@ -351,7 +397,7 @@ elif page == "半荘登録":
         )
         if len(chosen_four) == 4:
             if st.button(
-                "この4人で開始する", type="primary", use_container_width=True
+                "この4人で開始する", type="primary", width="stretch"
             ):
                 st.session_state[table_key] = list(chosen_four)
                 st.session_state[last_applied_key] = None
@@ -372,12 +418,12 @@ elif page == "半荘登録":
         st.markdown(f"**現在の卓（4人）：** {' ／ '.join(players)}")
     with top_btn_col:
         if len(pool) > 4:
-            if st.button("4人変更", use_container_width=True):
+            if st.button("4人変更", width="stretch"):
                 st.session_state.pop(table_key, None)
                 st.session_state[last_applied_key] = None
                 st.rerun()
     with reset_btn_col:
-        if st.button("250に戻す", use_container_width=True):
+        if st.button("250に戻す", width="stretch"):
             for p in players:
                 st.session_state[f"score_100_{session_id}_{p}"] = 250
             st.rerun()
@@ -528,9 +574,9 @@ elif page == "半荘登録":
                     for r in preview_rows
                 ]
             )
-            st.dataframe(prev_df, hide_index=True, use_container_width=True)
+            st.dataframe(prev_df, hide_index=True, width="stretch")
 
-    if st.button("半荘を保存", type="primary", use_container_width=True):
+    if st.button("半荘を保存", type="primary", width="stretch"):
         total = sum(scores.values())
         if total != 100000:
             st.error(f"合計点数が {total:,} 点です（100,000点にしてください）")
@@ -560,7 +606,7 @@ elif page == "半荘登録":
         ).fillna(0)
         table = table.astype(int)
         table.loc["合計"] = table.sum()
-        st.dataframe(table, use_container_width=True)
+        st.dataframe(table, width="stretch")
     else:
         st.caption("まだ半荘結果がありません。")
 
@@ -660,7 +706,7 @@ elif page == "和了登録":
             if st.button(
                 "はい、登録する",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
                 disabled=st.session_state.submitting_win,
             ):
                 st.session_state.submitting_win = True
@@ -685,7 +731,7 @@ elif page == "和了登録":
                 st.rerun()
 
         with col_back:
-            if st.button("修正する", use_container_width=True):
+            if st.button("修正する", width="stretch"):
                 st.session_state.pending_win = None
                 st.rerun()
 
@@ -884,7 +930,7 @@ elif page == "和了登録":
             )
 
         if st.button(
-            "和了登録へ進む", type="primary", use_container_width=True
+            "和了登録へ進む", type="primary", width="stretch"
         ):
             non_dora_selected = [k for k in selected if k not in DORA_YAKU]
             if not selected:
@@ -1086,7 +1132,7 @@ elif page == "分析":
         if not matrix_df.empty:
             event = st.dataframe(
                 matrix_df,
-                use_container_width=True,
+                width="stretch",
                 on_select="rerun",
                 selection_mode="single-row",
                 key="daily_point_matrix_table",
@@ -1107,7 +1153,7 @@ elif page == "分析":
                         all_data, target_sids
                     )
                     if not detail_df.empty:
-                        st.dataframe(detail_df, use_container_width=True)
+                        st.dataframe(detail_df, width="stretch")
                     else:
                         st.caption("この日の半荘データがありません。")
                 else:
@@ -1157,7 +1203,7 @@ elif page == "分析":
         comp_df = pd.DataFrame(comp_rows).sort_values(
             by="累計pt", ascending=False
         )
-        st.dataframe(comp_df, hide_index=True, use_container_width=True)
+        st.dataframe(comp_df, hide_index=True, width="stretch")
 
         if not comp_df.empty:
             st.subheader("累計ポイント棒グラフ")
@@ -1184,9 +1230,9 @@ elif page == "分析":
             all_data, players, allowed_game_ids=allowed_gids
         )
         if not diff_df.empty and cnt_df.values.sum() > 0:
-            st.dataframe(diff_df, use_container_width=True)
+            st.dataframe(diff_df, width="stretch")
             with st.expander("同卓半荘数マトリクス", expanded=False):
-                st.dataframe(cnt_df, use_container_width=True)
+                st.dataframe(cnt_df, width="stretch")
         else:
             st.caption("相性データを表示するための半荘データがまだありません。")
 
@@ -1266,7 +1312,7 @@ elif page == "分析":
             if stats:
                 yaku_table = pd.DataFrame(stats, columns=["役名", "回数/枚数"])
                 st.dataframe(
-                    yaku_table, hide_index=True, use_container_width=True
+                    yaku_table, hide_index=True, width="stretch"
                 )
             else:
                 st.caption("和了データがありません。")
@@ -1292,7 +1338,7 @@ elif page == "分析":
             y_comp_df = pd.DataFrame(y_comp_rows).sort_values(
                 by="和了数", ascending=False
             )
-            st.dataframe(y_comp_df, hide_index=True, use_container_width=True)
+            st.dataframe(y_comp_df, hide_index=True, width="stretch")
 
             st.divider()
             st.subheader("放銃相性マトリクス（誰が誰に振り込んだか）")
@@ -1301,7 +1347,7 @@ elif page == "分析":
                 all_data, players, session_id=filter_session_id
             )
             if not matrix_df_d.empty and matrix_df_d["放銃合計"].sum() > 0:
-                st.dataframe(matrix_df_d, use_container_width=True)
+                st.dataframe(matrix_df_d, width="stretch")
             else:
                 st.caption("ロン和了のデータがまだありません。")
 
@@ -1344,14 +1390,17 @@ elif page == "分析":
             if st.button(
                 "✅ このスプレッドシートに切り替える",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
             ):
                 if not target_book_input:
                     st.error("スプレッドシート名またはURLを入力してください。")
                 else:
                     try:
-                        _ = fetch_all_sheets_data(target_book_input)
+                        switched_data = fetch_all_sheets_data(target_book_input)
                         st.session_state.active_spreadsheet = target_book_input
+                        st.session_state.last_good_all_data[target_book_input] = (
+                            switched_data
+                        )
                         for k in list(st.session_state.keys()):
                             if k.startswith("table_players_") or k.startswith(
                                 "applied_table_"
@@ -1393,7 +1442,7 @@ elif page == "分析":
                     io.BytesIO(raw_bytes), sheet_name=chosen_sheet
                 )
                 st.dataframe(
-                    preview_df.head(15), hide_index=True, use_container_width=True
+                    preview_df.head(15), hide_index=True, width="stretch"
                 )
 
                 col_candidates = [str(c).strip() for c in preview_df.columns]
@@ -1430,7 +1479,7 @@ elif page == "分析":
                     if st.button(
                         "📥 日次合計ptをスプレッドシートに反映する",
                         type="primary",
-                        use_container_width=True,
+                        width="stretch",
                         key="save_wide_daily_summary_btn",
                     ):
                         save_daily_summaries_batch(
@@ -1458,13 +1507,13 @@ elif page == "分析":
                 data=excel_bytes,
                 file_name=f"janpu_backup_{active_book}_{today_str}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
+                width="stretch",
             )
 
             st.divider()
             if st.button(
                 "🔄 スプレッドシートから最新データを再取得",
-                use_container_width=True,
+                width="stretch",
             ):
                 clear_all_caches()
                 set_flash("info", "最新データを読み込みました")
