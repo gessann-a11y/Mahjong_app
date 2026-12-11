@@ -57,25 +57,26 @@ from ui_pages import (
 
 JST = ZoneInfo("Asia/Tokyo")
 
+# db_gsheet.py / analytics.py と統一したシート定義
 SHEET_HEADERS = {
     "players": ["player_name"],
     "sessions": ["session_id", "date"],
     "session_players": ["session_id", "player_name"],
     "games": ["game_id", "session_id", "round_no"],
-    "game_results": ["game_id", "player_name", "score", "point", "rank"],
-    "wins": [
+    "game_results": ["game_id", "player", "score", "rank", "point"],
+    "win_events": [
         "win_id",
-        "session_id",
-        "player_name",
+        "player",
+        "timestamp",
         "win_type",
         "loser",
+        "session_id",
         "hand_type",
         "fu",
         "han",
-        "timestamp",
     ],
     "win_yaku": ["win_id", "yaku_name", "count"],
-    "daily_summaries": ["date", "player_name", "point", "source"],
+    "daily_summaries": ["date", "player", "point", "source"],
 }
 
 YAKUMAN_HAN = 13
@@ -345,6 +346,7 @@ def clear_sheets_except_header(
 def _build_game_sequence_rows(all_data: dict) -> list[dict]:
     """
     games / sessions / game_results から半荘単位の成績行を時系列順に並べる。
+    game_results の列順: [game_id, player, score, rank, point]
     """
     sessions_map: dict[str, str] = {}
     for row in all_data.get("sessions", [])[1:]:
@@ -359,7 +361,6 @@ def _build_game_sequence_rows(all_data: dict) -> list[dict]:
         if len(row) >= 2:
             gid = str(row[0]).strip()
             sid = str(row[1]).strip()
-            round_no = 0
             if len(row) >= 3:
                 parsed_r = pd.to_numeric(row[2], errors="coerce")
                 round_no = int(parsed_r) if pd.notna(parsed_r) else idx
@@ -383,8 +384,8 @@ def _build_game_sequence_rows(all_data: dict) -> list[dict]:
         if len(row) >= 5:
             gid = str(row[0]).strip()
             player = str(row[1]).strip()
-            pt_val = pd.to_numeric(row[3], errors="coerce")
-            rank_val = pd.to_numeric(row[4], errors="coerce")
+            rank_val = pd.to_numeric(row[3], errors="coerce")
+            pt_val = pd.to_numeric(row[4], errors="coerce")
             if gid and player and pd.notna(pt_val) and pd.notna(rank_val):
                 sid, sdate, round_no = game_meta_lookup.get(gid, ("", "", 0))
                 records.append(
@@ -521,7 +522,8 @@ def extract_high_score_wins(
     all_data: dict, min_han: int = 5
 ) -> list[dict]:
     """
-    翻数が min_han 以上（満貫以上・役満など）の和了を抽出する。
+    win_events から翻数が min_han 以上（満貫以上・役満など）の和了を抽出する。
+    win_events の列順: [win_id, player, timestamp, win_type, loser, session_id, hand_type, fu, han]
     """
     session_date_map: dict[str, str] = {}
     for row in all_data.get("sessions", [])[1:]:
@@ -546,16 +548,16 @@ def extract_high_score_wins(
                 yaku_by_win.setdefault(wid, []).append(label)
 
     highlights: list[dict] = []
-    for row in all_data.get("wins", [])[1:]:
-        if len(row) >= 8:
+    for row in all_data.get("win_events", [])[1:]:
+        if len(row) >= 9:
             wid = str(row[0]).strip()
-            sid = str(row[1]).strip()
-            player = str(row[2]).strip()
-            win_type = str(row[3]).strip()
+            player = str(row[1]).strip()
+            win_type = str(row[3]).strip() or "ツモ"
             loser = str(row[4]).strip()
-            hand_type = str(row[5]).strip()
-            fu_num = pd.to_numeric(row[6], errors="coerce")
-            han_num = pd.to_numeric(row[7], errors="coerce")
+            sid = str(row[5]).strip()
+            hand_type = str(row[6]).strip() or "門前"
+            fu_num = pd.to_numeric(row[7], errors="coerce")
+            han_num = pd.to_numeric(row[8], errors="coerce")
             if pd.notna(han_num) and int(han_num) >= min_han:
                 han_int = int(han_num)
                 fu_int = int(fu_num) if pd.notna(fu_num) else None
@@ -593,6 +595,8 @@ def build_session_review_payload(
 ) -> tuple[list[dict], dict]:
     """
     指定した対局日（session_id）のプレイヤー別成績と和了・放銃・高打点詳細をまとめる。
+    game_results の列順: [game_id, player, score, rank, point]
+    win_events の列順: [win_id, player, timestamp, win_type, loser, session_id, hand_type, fu, han]
     """
     target_sid = str(session_id).strip()
     game_ids_in_session = {
@@ -618,8 +622,8 @@ def build_session_review_payload(
             gid = str(row[0]).strip()
             p = str(row[1]).strip()
             if gid in game_ids_in_session and p in per_p:
-                pt_val = pd.to_numeric(row[3], errors="coerce")
-                rk_val = pd.to_numeric(row[4], errors="coerce")
+                rk_val = pd.to_numeric(row[3], errors="coerce")
+                pt_val = pd.to_numeric(row[4], errors="coerce")
                 pt_f = float(pt_val) if pd.notna(pt_val) else 0.0
                 rk_i = int(rk_val) if pd.notna(rk_val) else 0
                 per_p[p]["半荘数"] += 1
@@ -643,16 +647,16 @@ def build_session_review_payload(
     summary_rows.sort(key=lambda x: x["累計pt"], reverse=True)
 
     wins_in_session = []
-    for row in all_data.get("wins", [])[1:]:
-        if len(row) >= 8 and str(row[1]).strip() == target_sid:
+    for row in all_data.get("win_events", [])[1:]:
+        if len(row) >= 7 and str(row[5]).strip() == target_sid:
             wins_in_session.append(
                 {
-                    "player": str(row[2]).strip(),
-                    "win_type": str(row[3]).strip(),
+                    "player": str(row[1]).strip(),
+                    "win_type": str(row[3]).strip() or "ツモ",
                     "loser": str(row[4]).strip(),
-                    "hand_type": str(row[5]).strip(),
-                    "fu": str(row[6]).strip(),
-                    "han": str(row[7]).strip(),
+                    "hand_type": str(row[6]).strip() or "門前",
+                    "fu": str(row[7]).strip() if len(row) >= 8 else "",
+                    "han": str(row[8]).strip() if len(row) >= 9 else "",
                 }
             )
 
@@ -678,6 +682,10 @@ def reset_win_form_state():
             or k.startswith("dora_cnt_")
         ):
             st.session_state[k] = 1
+        elif k.startswith("dora_choice_"):
+            st.session_state[k] = "0"
+        elif k.startswith("dora_custom_"):
+            st.session_state[k] = 4
     st.session_state["win_fu_preset"] = "30"
     st.session_state["win_han_manual_chk"] = False
 

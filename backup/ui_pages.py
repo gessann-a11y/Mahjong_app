@@ -462,7 +462,41 @@ def render_win_page(ctx: dict):
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
 
-    st.header("和了登録")
+    # スマホ一画面に多くの選択肢を並べるための高密度CSS
+    st.markdown(
+        """
+        <style>
+        .block-container {
+            padding-top: 1.0rem !important;
+            padding-bottom: 2.0rem !important;
+            padding-left: 0.75rem !important;
+            padding-right: 0.75rem !important;
+        }
+        div[data-testid="stVerticalBlock"] > div:has(div[data-testid="stCheckbox"]) {
+            gap: 0.15rem !important;
+        }
+        div[data-testid="stCheckbox"] label,
+        div[data-testid="stRadio"] label {
+            margin-bottom: 0px !important;
+            padding-top: 0px !important;
+            padding-bottom: 0px !important;
+            font-size: 0.86rem !important;
+        }
+        hr {
+            margin-top: 0.45rem !important;
+            margin-bottom: 0.45rem !important;
+        }
+        h3 {
+            margin-top: 0.2rem !important;
+            margin-bottom: 0.25rem !important;
+            font-size: 1.0rem !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.subheader("和了登録")
 
     all_players = parse_players(all_data)
     if not all_players:
@@ -482,7 +516,7 @@ def render_win_page(ctx: dict):
             else 0
         )
         selected_ses_label = st.selectbox(
-            "紐づける対局日",
+            "対局日",
             labels,
             index=default_idx,
             key="win_session_select",
@@ -533,24 +567,23 @@ def render_win_page(ctx: dict):
                 st.rerun()
 
     else:
-        player = st.selectbox(
-            "和了したプレイヤー", candidate_players, key="win_player_select"
-        )
-
-        col_wt, col_ht = st.columns(2)
-        with col_wt:
+        p_col, wt_col, ht_col = st.columns([1.4, 1.0, 1.0])
+        with p_col:
+            player = st.selectbox(
+                "和了者", candidate_players, key="win_player_select"
+            )
+        with wt_col:
             win_type = st.segmented_control(
-                "和了方法",
+                "方法",
                 ["ツモ", "ロン"],
                 default="ツモ",
                 key="win_type_ctrl",
             )
             if not win_type:
                 win_type = "ツモ"
-
-        with col_ht:
+        with ht_col:
             hand_type = st.segmented_control(
-                "門前 / 鳴き",
+                "状態",
                 ["門前", "鳴き"],
                 default="門前",
                 key="hand_type_ctrl",
@@ -565,7 +598,7 @@ def render_win_page(ctx: dict):
                 st.error("放銃者を選択できる他のプレイヤーがいません")
             else:
                 loser = st.segmented_control(
-                    "放銃したプレイヤー",
+                    "放銃者",
                     other_players,
                     default=other_players[0],
                     key="win_loser_ctrl",
@@ -574,91 +607,124 @@ def render_win_page(ctx: dict):
                     loser = other_players[0]
 
         st.divider()
-        selected = {}
+        selected: dict[str, int] = {}
 
-        st.subheader("ドラ（種類別に選択）")
+        # ドラ（0/1/2/3 はワンタップ選択、4以降は手入力）
+        st.markdown("**ドラ**")
         d_cols = st.columns(3)
+        dora_quick_options = ["0", "1", "2", "3", "4〜"]
         for col, d_name in zip(d_cols, dora_yaku):
             with col:
-                d_checked = st.checkbox(d_name, key=f"dora_chk_{d_name}")
-                if d_checked:
-                    d_cnt = st.number_input(
-                        f"{d_name}の数",
-                        min_value=1,
-                        max_value=20,
-                        value=1,
-                        step=1,
-                        key=f"dora_cnt_{d_name}",
+                st.caption(d_name)
+                choice_key = f"dora_choice_{d_name}"
+                custom_key = f"dora_custom_{d_name}"
+                d_choice = st.segmented_control(
+                    d_name,
+                    dora_quick_options,
+                    default="0",
+                    label_visibility="collapsed",
+                    key=choice_key,
+                )
+                if not d_choice:
+                    d_choice = "0"
+
+                if d_choice == "4〜":
+                    d_cnt = int(
+                        st.number_input(
+                            f"{d_name}枚数",
+                            min_value=4,
+                            max_value=20,
+                            value=4,
+                            step=1,
+                            label_visibility="collapsed",
+                            key=custom_key,
+                        )
                     )
+                else:
+                    d_cnt = int(d_choice)
+
+                if d_cnt > 0:
                     selected[d_name] = d_cnt
 
-        st.divider()
-
-        all_yaku_names = set(yaku_df["役名"].dropna().tolist())
-        quick_names = [
-            q
-            for q in quick_yaku_candidates
-            if q in all_yaku_names and q not in dora_yaku
-        ]
+        # よく使う役（3列高密度配置・同一役名の重複排除）
+        all_yaku_names = (
+            set(yaku_df["役名"].dropna().astype(str).str.strip().tolist())
+            if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns
+            else set()
+        )
+        quick_names: list[str] = []
+        for q in quick_yaku_candidates:
+            q_clean = str(q).strip()
+            if (
+                q_clean in all_yaku_names
+                and q_clean not in dora_yaku
+                and q_clean not in quick_names
+            ):
+                quick_names.append(q_clean)
 
         if quick_names:
-            st.subheader("よく使う役（クイック選択）")
-            q_col1, q_col2 = st.columns(2)
+            st.markdown("**よく使う役**")
+            q_cols = st.columns(3)
             for i, name in enumerate(quick_names):
-                target_col = q_col1 if i % 2 == 0 else q_col2
-                q_key = f"quick_chk_{name}"
-                checked = target_col.checkbox(name, key=q_key)
+                target_col = q_cols[i % 3]
+                checked = target_col.checkbox(name, key=f"quick_chk_{name}")
                 if checked:
                     if name in special_yaku:
                         cnt = target_col.number_input(
-                            f"{name}の数",
+                            f"{name}数",
                             min_value=1,
                             max_value=20,
                             value=1,
                             step=1,
+                            label_visibility="collapsed",
                             key=f"quick_cnt_{name}",
                         )
-                        selected[name] = cnt
+                        selected[name] = int(cnt)
                     else:
                         selected[name] = 1
 
-        st.subheader("カテゴリ別すべての役")
-        categories = list(yaku_df["カテゴリ"].unique())
-        excluded_from_cat = set(quick_names) | set(dora_yaku)
+        # カテゴリ別役（3列配置で一画面に多く表示）
+        if yaku_df is not None and not yaku_df.empty and "カテゴリ" in yaku_df.columns:
+            st.markdown("**カテゴリ別役**")
+            categories = list(yaku_df["カテゴリ"].dropna().unique())
+            excluded_from_cat = set(quick_names) | set(dora_yaku)
 
-        for category in categories:
-            target = yaku_df[
-                (yaku_df["カテゴリ"] == category)
-                & (~yaku_df["役名"].isin(excluded_from_cat))
-            ]
-            if target.empty:
-                continue
+            for category in categories:
+                target = yaku_df[
+                    (yaku_df["カテゴリ"] == category)
+                    & (~yaku_df["役名"].isin(excluded_from_cat))
+                ]
+                if target.empty:
+                    continue
 
-            with st.expander(category, expanded=False):
-                col1, col2 = st.columns(2)
-                for i, (_, row) in enumerate(target.iterrows()):
-                    name = row["役名"]
-                    target_col = col1 if i % 2 == 0 else col2
-                    chk_key = f"yaku_chk_{category}_{name}"
-                    cnt_key = f"yaku_cnt_{category}_{name}"
-                    checked = target_col.checkbox(name, key=chk_key)
-                    if checked:
-                        if name in special_yaku:
-                            cnt = target_col.number_input(
-                                f"{name}の数",
-                                min_value=1,
-                                max_value=20,
-                                value=1,
-                                step=1,
-                                key=cnt_key,
-                            )
-                            selected[name] = cnt
-                        else:
-                            selected[name] = 1
+                with st.expander(f"{category}（{len(target)}）", expanded=False):
+                    cat_cols = st.columns(3)
+                    for i, (_, row) in enumerate(target.iterrows()):
+                        name = str(row["役名"]).strip()
+                        if not name or name in selected:
+                            continue
+                        target_col = cat_cols[i % 3]
+                        chk_key = f"yaku_chk_{category}_{name}"
+                        cnt_key = f"yaku_cnt_{category}_{name}"
+                        checked = target_col.checkbox(name, key=chk_key)
+                        if checked:
+                            if name in special_yaku:
+                                cnt = target_col.number_input(
+                                    f"{name}数",
+                                    min_value=1,
+                                    max_value=20,
+                                    value=1,
+                                    step=1,
+                                    label_visibility="collapsed",
+                                    key=cnt_key,
+                                )
+                                selected[name] = int(cnt)
+                            else:
+                                selected[name] = 1
 
         st.divider()
-        st.subheader("符・翻数")
 
+        # 符・翻数をコンパクトに配置
         fu_choice = st.segmented_control(
             "符",
             fu_presets,
@@ -686,33 +752,29 @@ def render_win_page(ctx: dict):
             yaku_df, selected, hand_type=hand_type
         )
 
-        edit_han_manual = st.checkbox(
-            "合計翻数を手入力で修正する",
-            value=False,
-            key="win_han_manual_chk",
-            help="自動計算と異なる場合や、手動で合計を調整したい場合にチェックしてください。",
-        )
-
-        if edit_han_manual:
-            han_val = int(
-                st.number_input(
-                    "合計翻数（手入力）",
-                    min_value=1,
-                    max_value=99,
-                    value=max(1, auto_han),
-                    step=1,
-                    key="win_han_custom",
+        han_col1, han_col2 = st.columns([1.2, 1.8])
+        with han_col1:
+            edit_han_manual = st.checkbox(
+                "翻数手入力",
+                value=False,
+                key="win_han_manual_chk",
+            )
+        with han_col2:
+            if edit_han_manual:
+                han_val = int(
+                    st.number_input(
+                        "合計翻数",
+                        min_value=1,
+                        max_value=99,
+                        value=max(1, auto_han),
+                        step=1,
+                        label_visibility="collapsed",
+                        key="win_han_custom",
+                    )
                 )
-            )
-            st.caption(f"自動計算：{auto_han} 翻 → 修正後：{han_val} 翻")
-        else:
-            han_val = auto_han
-            st.metric(
-                label="翻数（自動計算）",
-                value=f"{han_val} 翻",
-                delta=f"{fu_val} 符 / {han_val} 翻",
-                delta_color="off",
-            )
+            else:
+                han_val = auto_han
+                st.markdown(f"**自動計算：{han_val} 翻**（{fu_val} 符）")
 
         if selected:
             yaku_summary = "、".join(
@@ -722,8 +784,8 @@ def render_win_page(ctx: dict):
             detail_text = (
                 "ツモ" if win_type == "ツモ" else f"ロン（放銃：{loser}）"
             )
-            st.info(
-                f"【{player} / {hand_type} / {detail_text} / {fu_val}符{han_val}翻】 {yaku_summary}"
+            st.caption(
+                f"選択中：{player} / {hand_type} / {detail_text} / {fu_val}符{han_val}翻 — {yaku_summary}"
             )
 
         if st.button(
