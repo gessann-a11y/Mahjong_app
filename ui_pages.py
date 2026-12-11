@@ -968,10 +968,10 @@ def render_win_page(ctx: dict):
         """
         <style>
         .block-container {
-            padding-top: 0.75rem !important;
-            padding-bottom: 9.0rem !important;
-            padding-left: 0.55rem !important;
-            padding-right: 0.55rem !important;
+            padding-top: 0.45rem !important;
+            padding-bottom: 8.2rem !important;
+            padding-left: 0.45rem !important;
+            padding-right: 0.45rem !important;
             max-width: 100% !important;
         }
         div[data-testid="stHorizontalBlock"] {
@@ -979,7 +979,7 @@ def render_win_page(ctx: dict):
             flex-direction: row !important;
             flex-wrap: nowrap !important;
             align-items: flex-start !important;
-            gap: 0.35rem !important;
+            gap: 0.25rem !important;
             width: 100% !important;
         }
         div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
@@ -988,13 +988,13 @@ def render_win_page(ctx: dict):
             width: auto !important;
         }
         div[data-testid="stVerticalBlock"] > div {
-            gap: 0.2rem !important;
+            gap: 0.08rem !important;
         }
         div[data-testid="stCheckbox"] label,
         div[data-testid="stRadio"] label,
         div[data-testid="stSegmentedControl"] button {
-            font-size: 0.78rem !important;
-            line-height: 1.2 !important;
+            font-size: 0.74rem !important;
+            line-height: 1.1 !important;
         }
         div[data-testid="stCheckbox"] label {
             margin-bottom: 0px !important;
@@ -1005,35 +1005,47 @@ def render_win_page(ctx: dict):
             white-space: nowrap !important;
             overflow: hidden !important;
             text-overflow: ellipsis !important;
-            font-size: 0.78rem !important;
+            font-size: 0.74rem !important;
+        }
+        div[data-testid="stSegmentedControl"] {
+            min-height: 1.65rem !important;
         }
         div[data-testid="stSegmentedControl"] button {
-            padding-left: 0.3rem !important;
-            padding-right: 0.3rem !important;
+            padding-top: 0.1rem !important;
+            padding-bottom: 0.1rem !important;
+            padding-left: 0.22rem !important;
+            padding-right: 0.22rem !important;
+            min-height: 1.55rem !important;
             min-width: 0 !important;
         }
         div[data-testid="stCheckbox"] {
-            min-height: 1.45rem !important;
+            min-height: 1.25rem !important;
+        }
+        div[data-testid="stCaptionContainer"] p {
+            margin-top: 0px !important;
+            margin-bottom: 0px !important;
+            line-height: 1.15 !important;
+            font-size: 0.7rem !important;
         }
         hr {
-            margin-top: 0.35rem !important;
-            margin-bottom: 0.35rem !important;
+            margin-top: 0.2rem !important;
+            margin-bottom: 0.2rem !important;
         }
         h3 {
-            margin-top: 0.15rem !important;
-            margin-bottom: 0.2rem !important;
-            font-size: 0.98rem !important;
+            margin-top: 0.1rem !important;
+            margin-bottom: 0.15rem !important;
+            font-size: 0.92rem !important;
         }
         /* サマリーバーの白背景が2行目途中で切れないよう高さと不透明背景を明示 */
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) {
             position: fixed !important;
             left: 0 !important;
             right: 0 !important;
-            bottom: 4.5rem !important;
+            bottom: 4.2rem !important;
             z-index: 999 !important;
             background-color: #ffffff !important;
-            padding: 0.35rem 0.75rem 0.3rem 0.75rem !important;
-            min-height: 2.3rem !important;
+            padding: 0.3rem 0.65rem 0.25rem 0.65rem !important;
+            min-height: 2.1rem !important;
             border-top: 1px solid rgba(49, 51, 63, 0.2);
             box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.08);
         }
@@ -1041,7 +1053,7 @@ def render_win_page(ctx: dict):
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) [data-testid="stMarkdownContainer"] {
             background-color: #ffffff !important;
             height: auto !important;
-            min-height: 2.0rem !important;
+            min-height: 1.85rem !important;
             overflow: visible !important;
         }
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) + div[data-testid="stElementContainer"] {
@@ -1051,14 +1063,14 @@ def render_win_page(ctx: dict):
             bottom: 0 !important;
             z-index: 999 !important;
             background-color: #ffffff !important;
-            padding: 0.25rem 0.75rem calc(0.45rem + env(safe-area-inset-bottom)) 0.75rem !important;
+            padding: 0.2rem 0.65rem calc(0.4rem + env(safe-area-inset-bottom)) 0.65rem !important;
         }
         .win-live-mini-bar {
             display: block !important;
             font-size: 0.72rem !important;
-            line-height: 1.25 !important;
-            min-height: calc(0.72rem * 1.25 * 2) !important;
-            max-height: calc(0.72rem * 1.25 * 2 + 0.15rem) !important;
+            line-height: 1.2 !important;
+            min-height: calc(0.72rem * 1.2 * 2) !important;
+            max-height: calc(0.72rem * 1.2 * 2 + 0.12rem) !important;
             color: #111827 !important;
             background-color: #ffffff !important;
             white-space: normal !important;
@@ -1095,6 +1107,7 @@ def render_win_page(ctx: dict):
             "対局日",
             labels,
             index=default_idx,
+            label_visibility="collapsed",
             key="win_session_select",
         )
         session_id = session_options[selected_ses_label]
@@ -1111,9 +1124,10 @@ def render_win_page(ctx: dict):
     ]
 
     picked_primary = st.segmented_control(
-        "和了者（当日の参加者）",
+        "和了者",
         primary_players,
         default=primary_players[0],
+        label_visibility="collapsed",
         key="win_player_seg",
     )
     if not picked_primary:
@@ -1129,6 +1143,7 @@ def render_win_page(ctx: dict):
         other_choice = st.selectbox(
             "その他の人（例外）",
             ["— 並んでいる人から選ぶ —"] + exception_candidates,
+            label_visibility="collapsed",
             key="win_player_other_select",
         )
         if other_choice != "— 並んでいる人から選ぶ —":
@@ -1140,6 +1155,7 @@ def render_win_page(ctx: dict):
             "方法",
             ["ツモ", "ロン"],
             default="ツモ",
+            label_visibility="collapsed",
             key="win_type_ctrl",
         )
         if not win_type:
@@ -1149,6 +1165,7 @@ def render_win_page(ctx: dict):
             "状態",
             ["門前", "鳴き"],
             default="門前",
+            label_visibility="collapsed",
             key="hand_type_ctrl",
         )
         if not hand_type:
@@ -1164,9 +1181,10 @@ def render_win_page(ctx: dict):
         ]
         if loser_primary:
             picked_loser = st.segmented_control(
-                "放銃者（当日の参加者）",
+                "放銃者",
                 loser_primary,
                 default=loser_primary[0],
+                label_visibility="collapsed",
                 key="win_loser_seg",
             )
             loser = picked_loser or loser_primary[0]
@@ -1174,6 +1192,7 @@ def render_win_page(ctx: dict):
                 other_loser = st.selectbox(
                     "放銃者：その他の人（例外）",
                     ["— 並んでいる人から選ぶ —"] + loser_extra,
+                    label_visibility="collapsed",
                     key="win_loser_other_select",
                 )
                 if other_loser != "— 並んでいる人から選ぶ —":
@@ -1182,6 +1201,7 @@ def render_win_page(ctx: dict):
             loser = st.selectbox(
                 "放銃者",
                 loser_extra,
+                label_visibility="collapsed",
                 key="win_loser_fallback_select",
             )
         else:
@@ -1191,7 +1211,6 @@ def render_win_page(ctx: dict):
     selected: dict[str, int] = {}
     count_quick_options = ["0", "1", "2", "3", "4〜"]
 
-    st.markdown("**ドラ**")
     d_cols = st.columns(3)
     for col, d_name in zip(d_cols, dora_yaku):
         with col:
@@ -1273,6 +1292,7 @@ def render_win_page(ctx: dict):
 
     han1_names: list[str] = []
     han2_names: list[str] = []
+    han3_tail_names: list[str] = []
     low_freq_found: list[str] = []
 
     if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns:
@@ -1297,6 +1317,12 @@ def render_win_page(ctx: dict):
                 han1_names.append(y_name)
             elif han_val_row == 2 and y_name not in han2_names:
                 han2_names.append(y_name)
+            elif (
+                han_val_row == 3
+                and len(han3_tail_names) < 2
+                and y_name not in han3_tail_names
+            ):
+                han3_tail_names.append(y_name)
 
     low_freq_ordered: list[str] = []
     for lf in LOW_FREQ_YAKU_ORDER:
@@ -1314,10 +1340,10 @@ def render_win_page(ctx: dict):
         + han1_names
         + han2_names
         + low_freq_ordered
+        + han3_tail_names
     )
 
     if consolidated_names:
-        st.markdown("**よく使う役・1翻・2翻**")
         c_cols = st.columns(3)
         for i, name in enumerate(consolidated_names):
             target_col = c_cols[i % 3]
@@ -1367,7 +1393,6 @@ def render_win_page(ctx: dict):
                         selected[name] = 1
 
     if yaku_df is not None and not yaku_df.empty and "カテゴリ" in yaku_df.columns:
-        st.markdown("**その他の役（3翻〜・役満など）**")
         categories = list(yaku_df["カテゴリ"].dropna().unique())
         excluded_from_cat = (
             set(consolidated_names)
@@ -1427,6 +1452,7 @@ def render_win_page(ctx: dict):
         "符",
         fu_presets,
         default="30",
+        label_visibility="collapsed",
         key="win_fu_preset",
     )
     if not fu_choice:
@@ -1446,33 +1472,10 @@ def render_win_page(ctx: dict):
     else:
         fu_val = int(fu_choice)
 
-    auto_han = calc_auto_han_from_master(
+    base_auto_han = calc_auto_han_from_master(
         yaku_df, selected, hand_type=hand_type
     )
-
-    han_col1, han_col2 = st.columns([1.2, 1.8])
-    with han_col1:
-        edit_han_manual = st.checkbox(
-            "翻数手入力",
-            value=False,
-            key="win_han_manual_chk",
-        )
-    with han_col2:
-        if edit_han_manual:
-            han_val = int(
-                st.number_input(
-                    "合計翻数",
-                    min_value=1,
-                    max_value=99,
-                    value=max(1, auto_han),
-                    step=1,
-                    label_visibility="collapsed",
-                    key="win_han_custom",
-                )
-            )
-        else:
-            han_val = auto_han
-            st.markdown(f"**自動計算：{han_val} 翻**（{fu_val} 符）")
+    extra_manual_han = 0
 
     yaku_summary = (
         "、".join(
@@ -1482,8 +1485,9 @@ def render_win_page(ctx: dict):
         if selected
         else "役未選択"
     )
+    preview_han_val = base_auto_han + extra_manual_han
     live_summary_text = (
-        f"【{player}】 {yaku_summary} ／ {han_val}翻 {fu_val}符"
+        f"【{player}】 {yaku_summary} ／ {preview_han_val}翻 {fu_val}符"
     )
 
     st.markdown(
@@ -1505,6 +1509,7 @@ def render_win_page(ctx: dict):
             st.error("放銃したプレイヤーを選択してください")
         else:
             st.session_state.submitting_win = True
+            han_val = preview_han_val
             try:
                 if callable(run_with_retry):
                     run_with_retry(
@@ -1565,6 +1570,67 @@ def render_win_page(ctx: dict):
                 st.rerun()
             finally:
                 st.session_state.submitting_win = False
+
+    st.divider()
+    st.markdown("**流局**")
+    manual_yaku_col, manual_han_col = st.columns([2.2, 1.0])
+    with manual_yaku_col:
+        manual_yaku_name = st.text_input(
+            "役名",
+            placeholder="役名",
+            label_visibility="collapsed",
+            key="win_manual_yaku_name",
+        ).strip()
+    with manual_han_col:
+        manual_yaku_han = int(
+            st.number_input(
+                "ハン数",
+                min_value=1,
+                max_value=99,
+                value=1,
+                step=1,
+                label_visibility="collapsed",
+                key="win_manual_yaku_han",
+            )
+        )
+
+    if manual_yaku_name:
+        if manual_yaku_name in selected:
+            prev_han_from_master = _extract_row_han(
+                yaku_df[
+                    yaku_df["役名"].astype(str).str.strip() == manual_yaku_name
+                ].iloc[0],
+                hand_type,
+            ) if (
+                yaku_df is not None
+                and not yaku_df.empty
+                and "役名" in yaku_df.columns
+                and not yaku_df[
+                    yaku_df["役名"].astype(str).str.strip() == manual_yaku_name
+                ].empty
+            ) else 0
+            selected[manual_yaku_name] = manual_yaku_han
+            extra_manual_han += manual_yaku_han - (prev_han_from_master or 0)
+        else:
+            selected[manual_yaku_name] = manual_yaku_han
+            extra_manual_han += manual_yaku_han
+
+        yaku_summary = (
+            "、".join(
+                f"{k}×{v}" if k in special_yaku else k
+                for k, v in selected.items()
+            )
+            if selected
+            else "役未選択"
+        )
+        updated_han_val = max(1, base_auto_han + extra_manual_han)
+        updated_live_summary_text = (
+            f"【{player}】 {yaku_summary} ／ {updated_han_val}翻 {fu_val}符"
+        )
+        st.markdown(
+            f'<div id="sticky-win-submit-anchor" class="win-live-mini-bar">{html.escape(updated_live_summary_text)}</div>',
+            unsafe_allow_html=True,
+        )
 
     st.divider()
     st.subheader("直近の和了履歴（取り消し可）")
