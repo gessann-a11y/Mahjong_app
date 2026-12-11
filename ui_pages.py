@@ -1,4 +1,5 @@
 import inspect
+import re
 import pandas as pd
 import streamlit as st
 
@@ -56,6 +57,38 @@ def _normalize_yaku_display_name(raw_name: str, existing_names: set[str]) -> str
     return clean
 
 
+def _format_ai_comment_text(raw_text: str) -> str:
+    """
+    AIからの出力に含まれるエスケープ改行（\\n）やHTMLタグを整形し、
+    Streamlit上で改行・段落が読みやすく表示される文字列へ変換する。
+    """
+    if raw_text is None:
+        return ""
+    text = str(raw_text)
+
+    # リテラルの \r\n / \n / \t を実際の改行・スペースへ変換
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", " ")
+
+    # <br> 系タグを改行へ変換
+    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
+    # ブロック系終了タグの後ろに改行を確保
+    text = re.sub(
+        r"</(?:p|div|li|ul|ol|h[1-6]|tr|blockquote|section|article)>",
+        "\n",
+        text,
+        flags=re.IGNORECASE,
+    )
+    # 箇条書きタグ <li> を Markdown の箇条書きへ変換
+    text = re.sub(r"<li[^>]*>", "- ", text, flags=re.IGNORECASE)
+    # 残った HTML タグを除去
+    text = re.sub(r"<[^>]+>", "", text)
+
+    # 3つ以上続く改行を最大2つ（1空行）に整える
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
 def _invoke_ai_analyzer(
     analyze_fn,
     summary_rows: list[dict],
@@ -98,14 +131,14 @@ def _invoke_ai_analyzer(
     for args, kwargs in attempts:
         try:
             res = analyze_fn(*args, **kwargs)
-            return str(res)
+            return _format_ai_comment_text(res)
         except TypeError as e:
             last_err = e
             continue
 
     if last_err is not None:
         raise last_err
-    return str(analyze_fn(summary_rows))
+    return _format_ai_comment_text(analyze_fn(summary_rows))
 
 
 def _build_session_standings_and_matrix(
@@ -339,7 +372,10 @@ def render_today_results_page(ctx: dict):
         build_session_review_payload
     ):
         if st.button(
-            "AIによる分析を実行", type="primary", width="stretch", key="btn_today_ai_analyze"
+            "AIによる分析を実行",
+            type="primary",
+            width="stretch",
+            key="btn_today_ai_analyze",
         ):
             target_players = (
                 list(dict.fromkeys(session_players + registered_players))
@@ -369,7 +405,9 @@ def render_today_results_page(ctx: dict):
                     st.error(f"AI分析の実行中にエラーが発生しました: {e}")
 
         if stored_ai and stored_ai.get("text"):
-            st.markdown(stored_ai["text"])
+            formatted_comment = _format_ai_comment_text(stored_ai["text"])
+            with st.container(border=True):
+                st.markdown(formatted_comment)
     else:
         st.caption("AI分析機能が利用できません。")
 
