@@ -124,7 +124,7 @@ def render_win_page(ctx: dict):
         <style>
         .block-container {
             padding-top: 0.45rem !important;
-            padding-bottom: 9.5rem !important;
+            padding-bottom: 10.5rem !important;
             padding-left: 0.45rem !important;
             padding-right: 0.45rem !important;
             max-width: 100% !important;
@@ -195,22 +195,22 @@ def render_win_page(ctx: dict):
             position: fixed !important;
             left: 0 !important;
             right: 0 !important;
-            bottom: 4.2rem !important;
+            bottom: 3.6rem !important;
             z-index: 999 !important;
             background-color: #ffffff !important;
-            padding: 0.3rem 0.65rem 0.28rem 0.65rem !important;
+            padding: 0.35rem 0.65rem 0.35rem 0.65rem !important;
             height: auto !important;
-            min-height: 2.1rem !important;
-            max-height: 45vh !important;
-            overflow-y: auto !important;
-            border-top: 1px solid rgba(49, 51, 63, 0.2);
+            min-height: 2.5rem !important;
+            max-height: none !important;
+            overflow: visible !important;
+            border-top: 1px solid rgba(49, 51, 63, 0.25);
             box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.08);
         }
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) > div,
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) [data-testid="stMarkdownContainer"] {
             background-color: #ffffff !important;
             height: auto !important;
-            min-height: 1.85rem !important;
+            min-height: 2.1rem !important;
             max-height: none !important;
             overflow: visible !important;
         }
@@ -221,14 +221,14 @@ def render_win_page(ctx: dict):
             bottom: 0 !important;
             z-index: 999 !important;
             background-color: #ffffff !important;
-            padding: 0.2rem 0.65rem calc(0.4rem + env(safe-area-inset-bottom)) 0.65rem !important;
+            padding: 0.2rem 0.65rem calc(0.35rem + env(safe-area-inset-bottom)) 0.65rem !important;
         }
         .win-live-mini-bar {
             display: block !important;
             font-size: 0.72rem !important;
-            line-height: 1.25 !important;
+            line-height: 1.3 !important;
             height: auto !important;
-            min-height: 1.5rem !important;
+            min-height: 2.0rem !important;
             max-height: none !important;
             color: #111827 !important;
             background-color: #ffffff !important;
@@ -236,6 +236,13 @@ def render_win_page(ctx: dict):
             overflow-wrap: anywhere !important;
             word-break: break-word !important;
             overflow: visible !important;
+        }
+        .win-live-score-line {
+            display: block !important;
+            margin-top: 0.12rem !important;
+            font-size: 0.8rem !important;
+            font-weight: 700 !important;
+            color: #0f172a !important;
         }
         </style>
         """,
@@ -295,7 +302,6 @@ def render_win_page(ctx: dict):
     )
     ctx["default_win_player"] = primary_players[0]
 
-    # 半荘登録で選んだ卓の4人（または対局日候補）が切り替わったら和了者も先頭へ同期
     candidate_sig = (session_id, tuple(primary_players))
     if st.session_state.get("win_last_candidate_sig") != candidate_sig:
         st.session_state["win_last_candidate_sig"] = candidate_sig
@@ -739,13 +745,16 @@ def render_win_page(ctx: dict):
         if selected
         else "役未選択"
     )
-    live_summary_text = (
+    meta_line = (
         f"【{player}】{method_label}／{hand_type}｜"
-        f"{yaku_summary}（{han_val}翻 {fu_val}符）｜{score_text}"
+        f"{yaku_summary}（{han_val}翻 {fu_val}符）"
     )
 
     st.markdown(
-        f'<div id="sticky-win-submit-anchor" class="win-live-mini-bar">{html.escape(live_summary_text)}</div>',
+        f'<div id="sticky-win-submit-anchor" class="win-live-mini-bar">'
+        f'<span>{html.escape(meta_line)}</span>'
+        f'<span class="win-live-score-line">点数：{html.escape(score_text)}</span>'
+        f'</div>',
         unsafe_allow_html=True,
     )
     if st.button(
