@@ -66,25 +66,19 @@ def _format_ai_comment_text(raw_text: str) -> str:
         return ""
     text = str(raw_text)
 
-    # リテラルの \r\n / \n / \t を実際の改行・スペースへ変換
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = text.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", " ")
 
-    # <br> 系タグを改行へ変換
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
-    # ブロック系終了タグの後ろに改行を確保
     text = re.sub(
         r"</(?:p|div|li|ul|ol|h[1-6]|tr|blockquote|section|article)>",
         "\n",
         text,
         flags=re.IGNORECASE,
     )
-    # 箇条書きタグ <li> を Markdown の箇条書きへ変換
     text = re.sub(r"<li[^>]*>", "- ", text, flags=re.IGNORECASE)
-    # 残った HTML タグを除去
     text = re.sub(r"<[^>]+>", "", text)
 
-    # 3つ以上続く改行を最大2つ（1空行）に整える
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
 
@@ -139,6 +133,28 @@ def _invoke_ai_analyzer(
     if last_err is not None:
         raise last_err
     return _format_ai_comment_text(analyze_fn(summary_rows))
+
+
+def _render_latest_data_sync_bar(ctx: dict, key_suffix: str):
+    """
+    複数人同時入力時に、別卓の入力をすぐ反映するための同期ボタンを表示する。
+    """
+    force_refresh_fn = ctx.get("force_refresh_all_data")
+    set_flash = ctx.get("set_flash")
+    if callable(force_refresh_fn):
+        col_note, col_btn = st.columns([2.4, 1.3])
+        with col_note:
+            st.caption("複数人で入力中は最新データを反映すると安心です")
+        with col_btn:
+            if st.button(
+                "最新データ更新",
+                width="stretch",
+                key=f"sync_latest_{key_suffix}",
+            ):
+                force_refresh_fn(ctx["active_book"])
+                if callable(set_flash):
+                    set_flash("info", "最新データを読み込みました")
+                st.rerun()
 
 
 def _build_session_standings_and_matrix(
@@ -316,6 +332,7 @@ def render_today_results_page(ctx: dict):
     analyze_play_style_with_ai = ctx.get("analyze_play_style_with_ai")
 
     st.subheader("本日の結果")
+    _render_latest_data_sync_bar(ctx, "today_results")
 
     if not sessions:
         st.info(
@@ -542,6 +559,8 @@ def render_game_page(ctx: dict):
     tobi_penalty = ctx["tobi_penalty"]
     create_session = ctx["create_session"]
     create_game = ctx["create_game"]
+    create_game_safe = ctx.get("create_game_safe")
+    run_with_retry = ctx.get("run_with_retry")
     calc_points = ctx["calc_points"]
     save_game_results_batch = ctx["save_game_results_batch"]
     delete_game = ctx["delete_game"]
@@ -552,6 +571,8 @@ def render_game_page(ctx: dict):
     parse_games = ctx["parse_games"]
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
+
+    _render_latest_data_sync_bar(ctx, "game_page")
 
     if not sessions:
         st.warning("先に対局日を作成してください")
@@ -593,6 +614,7 @@ def render_game_page(ctx: dict):
     table_key = f"table_players_{session_id}"
     last_applied_key = f"applied_table_{session_id}"
     reset_scores_flag_key = f"reset_scores_{session_id}"
+    saving_game_key = f"saving_game_{session_id}"
 
     if len(pool) == 4:
         st.session_state[table_key] = list(pool)
@@ -793,23 +815,59 @@ def render_game_page(ctx: dict):
             )
             st.dataframe(prev_df, hide_index=True, width="stretch")
 
-    if st.button("半荘を保存", type="primary", width="stretch"):
+    if st.button(
+        "半荘を保存",
+        type="primary",
+        width="stretch",
+        disabled=bool(st.session_state.get(saving_game_key, False)),
+    ):
         total = sum(scores.values())
         if total != 100000:
             st.error(f"合計点数が {total:,} 点です（100,000点にしてください）")
         else:
-            game_id, round_no = create_game(session_id, book_target=active_book)
-            results = calc_points(
-                scores,
-                rank_order,
-                attacker,
-                tobi_awarded_count=tobi_awarded_count,
-            )
-            save_game_results_batch(game_id, results, book_target=active_book)
-            st.session_state[reset_scores_flag_key] = True
-            clear_all_caches()
-            set_flash("success", f"{round_no}回戦を保存しました")
-            st.rerun()
+            st.session_state[saving_game_key] = True
+            try:
+                if callable(create_game_safe):
+                    game_id, round_no = create_game_safe(
+                        session_id, book_target=active_book
+                    )
+                elif callable(run_with_retry):
+                    game_id, round_no = run_with_retry(
+                        create_game, session_id, book_target=active_book
+                    )
+                else:
+                    game_id, round_no = create_game(
+                        session_id, book_target=active_book
+                    )
+
+                results = calc_points(
+                    scores,
+                    rank_order,
+                    attacker,
+                    tobi_awarded_count=tobi_awarded_count,
+                )
+                if callable(run_with_retry):
+                    run_with_retry(
+                        save_game_results_batch,
+                        game_id,
+                        results,
+                        book_target=active_book,
+                    )
+                else:
+                    save_game_results_batch(
+                        game_id, results, book_target=active_book
+                    )
+
+                st.session_state[reset_scores_flag_key] = True
+                clear_all_caches()
+                set_flash("success", f"{round_no}回戦を保存しました")
+                st.rerun()
+            except Exception as e:
+                st.error(
+                    f"半荘の保存に失敗しました。少し時間を置いて再度お試しください。（詳細: {e}）"
+                )
+            finally:
+                st.session_state[saving_game_key] = False
 
     st.divider()
     st.subheader("成績表")
@@ -953,6 +1011,7 @@ def render_win_page(ctx: dict):
     )
 
     st.subheader("和了登録")
+    _render_latest_data_sync_bar(ctx, "win_page")
 
     all_players = parse_players(all_data)
     if not all_players:
@@ -981,7 +1040,6 @@ def render_win_page(ctx: dict):
         if session_id is not None:
             session_players = parse_session_players(all_data, session_id)
 
-    # その日の参加者（未設定や通算扱いの場合は全プレイヤー）をメインの選択肢にする
     primary_players = (
         session_players
         if (session_id is not None and session_players)
@@ -1031,7 +1089,6 @@ def render_win_page(ctx: dict):
                 st.rerun()
 
     else:
-        # 和了者をツモ/ロン・門前/鳴きと同じく最初から並べて選択
         picked_primary = st.segmented_control(
             "和了者（当日の参加者）",
             primary_players,
@@ -1041,7 +1098,6 @@ def render_win_page(ctx: dict):
         if not picked_primary:
             picked_primary = primary_players[0]
 
-        # 例外対応：その他の人もリスト選択で選べるようにする
         exception_candidates = (
             other_players_pool
             if other_players_pool
@@ -1114,7 +1170,6 @@ def render_win_page(ctx: dict):
         selected: dict[str, int] = {}
         count_quick_options = ["0", "1", "2", "3", "4〜"]
 
-        # ドラ（0/1/2/3 はワンタップ選択、4以降は手入力）
         st.markdown("**ドラ**")
         d_cols = st.columns(3)
         for col, d_name in zip(d_cols, dora_yaku):
@@ -1150,10 +1205,6 @@ def render_win_page(ctx: dict):
                 if d_cnt > 0:
                     selected[d_name] = d_cnt
 
-        # 「よく使う役・1翻・2翻＋ホンイツ・チンイツ」を1か所に集約
-        # 1) リーチ類を最優先で先頭行付近に配置
-        # 2) よく使う役・ホンイツ/チンイツ・1翻/2翻を配置
-        # 3) 出現頻度が低めの役（槍槓・嶺上開花・小三元・三槓子・三色同刻）は一覧の下側に配置
         all_yaku_names = (
             set(yaku_df["役名"].dropna().astype(str).str.strip().tolist())
             if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns
@@ -1294,7 +1345,6 @@ def render_win_page(ctx: dict):
                         else:
                             selected[name] = 1
 
-        # 残りのカテゴリ別役（白・發・中と集約済み役を除外して3列配置）
         if yaku_df is not None and not yaku_df.empty and "カテゴリ" in yaku_df.columns:
             st.markdown("**その他の役（3翻〜・役満など）**")
             categories = list(yaku_df["カテゴリ"].dropna().unique())
@@ -1352,7 +1402,6 @@ def render_win_page(ctx: dict):
 
         st.divider()
 
-        # 符・翻数をコンパクトに配置
         fu_choice = st.segmented_control(
             "符",
             fu_presets,
@@ -1416,7 +1465,6 @@ def render_win_page(ctx: dict):
                 f"選択中：{player} / {hand_type} / {detail_text} / {fu_val}符{han_val}翻 — {yaku_summary}"
             )
 
-        # 直後のボタンを画面最下部に固定するためのアンカー
         st.markdown(
             '<div id="sticky-win-submit-anchor"></div>',
             unsafe_allow_html=True,

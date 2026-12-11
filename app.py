@@ -1,4 +1,6 @@
 from datetime import datetime
+import inspect
+import time
 from zoneinfo import ZoneInfo
 
 import gspread
@@ -200,6 +202,69 @@ def load_all_data_with_fallback(book_target: str) -> dict:
 
 def clear_all_caches():
     st.cache_data.clear()
+
+
+def force_refresh_all_data(book_target: str) -> dict:
+    """キャッシュを破棄して最新データを取得する。"""
+    clear_all_caches()
+    return load_all_data_with_fallback(book_target)
+
+
+def run_with_retry(
+    fn, *args, max_retries: int = 3, base_delay: float = 0.8, **kwargs
+):
+    """
+    複数同時入力時の Google Sheets 一時エラー / 429 に対して短いリトライを行う。
+    """
+    last_err = None
+    for attempt in range(max_retries):
+        try:
+            return fn(*args, **kwargs)
+        except gspread.exceptions.APIError as e:
+            last_err = e
+            err_msg = str(e)
+            is_retriable = (
+                "429" in err_msg
+                or "500" in err_msg
+                or "502" in err_msg
+                or "503" in err_msg
+                or "Quota exceeded" in err_msg
+            )
+            if not is_retriable or attempt == max_retries - 1:
+                raise
+            time.sleep(base_delay * (attempt + 1))
+        except Exception as e:
+            last_err = e
+            if attempt == max_retries - 1:
+                raise
+            time.sleep(base_delay * (attempt + 1))
+    if last_err:
+        raise last_err
+
+
+def create_game_safe(session_id: int, book_target: str) -> tuple[str, int]:
+    """
+    同時入力時に回戦番号が被りにくくするため、保存直前に最新データを取得して
+    現在の最大 round_no + 1 を算出し、可能なら round_no 指定で作成する。
+    """
+    latest_data = force_refresh_all_data(book_target)
+    existing_games = parse_games(latest_data, session_id)
+    max_round = max((r for _, r in existing_games), default=0)
+    next_round = int(max_round) + 1
+
+    sig = inspect.signature(create_game)
+    if "round_no" in sig.parameters:
+        return run_with_retry(
+            create_game,
+            session_id,
+            round_no=next_round,
+            book_target=book_target,
+        )
+
+    gid, created_round = run_with_retry(
+        create_game, session_id, book_target=book_target
+    )
+    return gid, int(created_round)
 
 
 def set_flash(level, msg):
@@ -707,7 +772,8 @@ if (
     pending = st.session_state.pending_win
     st.session_state.submitting_win = True
     try:
-        save_win(
+        run_with_retry(
+            save_win,
             pending["player"],
             pending["selected"],
             win_type=pending["win_type"],
@@ -764,6 +830,9 @@ ctx = {
     "tobi_penalty": TOBI_PENALTY,
     "default_book_name": DEFAULT_BOOK_NAME,
     "clear_all_caches": clear_all_caches,
+    "force_refresh_all_data": force_refresh_all_data,
+    "run_with_retry": run_with_retry,
+    "create_game_safe": create_game_safe,
     "set_flash": set_flash,
     "load_all_data_with_fallback": load_all_data_with_fallback,
     "calc_auto_han_from_master": calc_auto_han_from_master,

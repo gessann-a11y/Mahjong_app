@@ -398,21 +398,29 @@ def add_session_players(session_id, players, book_target: str | None = None):
     _replace_sheet_rows(ws, header, keep)
 
 
-def create_game(session_id, book_target: str | None = None):
+def create_game(
+    session_id, round_no: int | None = None, book_target: str | None = None
+):
     sid_target = _safe_int(session_id)
     ws = get_worksheet("games", book_target)
     rows = ws.get_all_values()
     game_id = _next_id_from_rows(rows, 0)
-    round_no = (
-        sum(
-            1
+
+    if round_no is not None and _safe_int(round_no) is not None:
+        resolved_round = int(_safe_int(round_no))
+    else:
+        existing_rounds = [
+            _safe_int(r[2])
             for r in rows[1:]
-            if len(r) >= 2 and _safe_int(r[1]) == sid_target
-        )
-        + 1
-    )
-    ws.append_row([game_id, sid_target, round_no])
-    return game_id, round_no
+            if len(r) >= 3 and _safe_int(r[1]) == sid_target
+        ]
+        valid_rounds = [
+            rn for rn in existing_rounds if rn is not None and rn > 0
+        ]
+        resolved_round = (max(valid_rounds) + 1) if valid_rounds else 1
+
+    ws.append_row([game_id, sid_target, resolved_round])
+    return game_id, resolved_round
 
 
 def save_game_results_batch(game_id, results, book_target: str | None = None):
