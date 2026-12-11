@@ -3,6 +3,28 @@ import streamlit as st
 
 
 EXCLUDED_SINGLE_HONORS = {"白", "發", "発", "中"}
+RIICHI_PRIORITY_ORDER = [
+    "リーチ",
+    "立直",
+    "ダブルリーチ",
+    "ダブリー",
+    "ダブル立直",
+    "オープンリーチ",
+    "プンリー",
+]
+TOP_PROMOTED_YAKU = [
+    "混一色",
+    "ホンイツ",
+    "清一色",
+    "チンイツ",
+]
+LOW_FREQ_YAKU_ORDER = [
+    "槍槓",
+    "嶺上開花",
+    "小三元",
+    "三槓子",
+    "三色同刻",
+]
 
 
 def _extract_row_han(row: pd.Series, hand_type: str) -> int | None:
@@ -31,6 +53,216 @@ def _normalize_yaku_display_name(raw_name: str, existing_names: set[str]) -> str
     if clean == "平和" and "ピンフ" in existing_names:
         return "ピンフ"
     return clean
+
+
+def _build_session_standings_and_matrix(
+    all_data: dict,
+    session_id: int,
+    registered_players: list[str],
+    session_players: list[str],
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    指定対局日（session_id）の：
+    1) 総合順位表（総合順位・プレイヤー・合計pt・半荘数・平均順位・1着/4着）
+    2) 半荘ごとのpt＋合計表（各回戦のptと合計行）
+    を作成する。複数卓で途中で4人の組み合わせが変わった場合も全半荘を集計する。
+    """
+    target_sid = str(session_id).strip()
+
+    game_order_list: list[tuple[str, str]] = []
+    for idx, row in enumerate(all_data.get("games", [])[1:], start=1):
+        if len(row) >= 2:
+            gid = str(row[0]).strip()
+            sid = str(row[1]).strip()
+            if sid == target_sid and gid:
+                if len(row) >= 3:
+                    r_num = pd.to_numeric(row[2], errors="coerce")
+                    r_label = (
+                        f"{int(r_num)}回戦" if pd.notna(r_num) else f"{idx}回戦"
+                    )
+                else:
+                    r_label = f"{idx}回戦"
+                game_order_list.append((gid, r_label))
+
+    valid_gids = {gid for gid, _ in game_order_list}
+
+    player_stats: dict[str, dict] = {}
+
+    def _ensure_player(p_name: str):
+        if p_name and p_name not in player_stats:
+            player_stats[p_name] = {
+                "player": p_name,
+                "total_pt": 0.0,
+                "games": 0,
+                "ranks": [],
+                "firsts": 0,
+                "fourths": 0,
+                "by_game": {},
+            }
+
+    for p in session_players:
+        _ensure_player(p)
+    for p in registered_players:
+        _ensure_player(p)
+
+    for row in all_data.get("game_results", [])[1:]:
+        if len(row) >= 5:
+            gid = str(row[0]).strip()
+            p_name = str(row[1]).strip()
+            if gid in valid_gids and p_name:
+                _ensure_player(p_name)
+                rk_val = pd.to_numeric(row[3], errors="coerce")
+                pt_val = pd.to_numeric(row[4], errors="coerce")
+                pt_f = float(pt_val) if pd.notna(pt_val) else 0.0
+                rk_i = int(rk_val) if pd.notna(rk_val) else 0
+
+                st_item = player_stats[p_name]
+                st_item["total_pt"] += pt_f
+                st_item["games"] += 1
+                st_item["by_game"][gid] = (
+                    st_item["by_game"].get(gid, 0.0) + pt_f
+                )
+                if rk_i > 0:
+                    st_item["ranks"].append(rk_i)
+                if rk_i == 1:
+                    st_item["firsts"] += 1
+                elif rk_i == 4:
+                    st_item["fourths"] += 1
+
+    active_players = [
+        p
+        for p, d in player_stats.items()
+        if d["games"] > 0 or p in session_players
+    ]
+    if not active_players:
+        active_players = list(player_stats.keys())
+
+    sorted_players = sorted(
+        active_players,
+        key=lambda p: (
+            -round(player_stats[p]["total_pt"], 1),
+            -player_stats[p]["firsts"],
+            (
+                sum(player_stats[p]["ranks"]) / len(player_stats[p]["ranks"])
+                if player_stats[p]["ranks"]
+                else 99.0
+            ),
+            p,
+        ),
+    )
+
+    standings_rows: list[dict] = []
+    prev_rounded_pt = None
+    prev_rank_num = 0
+    for idx, p in enumerate(sorted_players, start=1):
+        d = player_stats[p]
+        rounded_pt = round(d["total_pt"], 1)
+        if prev_rounded_pt is not None and rounded_pt == prev_rounded_pt:
+            rank_disp = f"{prev_rank_num}位タイ"
+        else:
+            prev_rank_num = idx
+            rank_disp = f"{idx}位"
+        prev_rounded_pt = rounded_pt
+
+        avg_rank = (
+            f"{sum(d['ranks']) / len(d['ranks']):.2f}"
+            if d["ranks"]
+            else "—"
+        )
+        pt_disp = (
+            f"{int(rounded_pt):+d}"
+            if float(rounded_pt).is_integer()
+            else f"{rounded_pt:+.1f}"
+        )
+        standings_rows.append(
+            {
+                "順位": rank_disp,
+                "プレイヤー": p,
+                "合計pt": pt_disp,
+                "半荘数": d["games"],
+                "平均順位": avg_rank,
+                "1着": d["firsts"],
+                "4着": d["fourths"],
+            }
+        )
+
+    standings_df = pd.DataFrame(standings_rows)
+
+    matrix_rows: list[dict] = []
+    for gid, r_label in game_order_list:
+        row_dict: dict[str, str] = {"半荘": r_label}
+        for p in sorted_players:
+            if gid in player_stats[p]["by_game"]:
+                val = round(player_stats[p]["by_game"][gid], 1)
+                row_dict[p] = (
+                    f"{int(val):+d}" if float(val).is_integer() else f"{val:+.1f}"
+                )
+            else:
+                row_dict[p] = "—"
+        matrix_rows.append(row_dict)
+
+    if sorted_players:
+        total_row: dict[str, str] = {"半荘": "合計"}
+        for p in sorted_players:
+            t_val = round(player_stats[p]["total_pt"], 1)
+            total_row[p] = (
+                f"{int(t_val):+d}" if float(t_val).is_integer() else f"{t_val:+.1f}"
+            )
+        matrix_rows.append(total_row)
+
+    matrix_df = pd.DataFrame(matrix_rows)
+    return standings_df, matrix_df
+
+
+def render_today_results_page(ctx: dict):
+    sessions = ctx["sessions"]
+    default_session_label = ctx["default_session_label"]
+    today_str = ctx["today_str"]
+    all_data = ctx["all_data"]
+    parse_players = ctx["parse_players"]
+    parse_session_players = ctx["parse_session_players"]
+
+    st.subheader("本日の結果")
+
+    if not sessions:
+        st.info(f"今日の対局日（{today_str}）や過去の対局日がまだありません。「対局日管理」または「半荘登録」から半荘を記録してください。")
+        return
+
+    session_options = {f"{d} (ID:{sid})": sid for sid, d in sessions}
+    labels = list(session_options.keys())
+    default_idx = (
+        labels.index(default_session_label)
+        if default_session_label in labels
+        else 0
+    )
+
+    selected_label = st.selectbox(
+        "表示する対局日",
+        labels,
+        index=default_idx,
+        key="today_results_session_select",
+    )
+    session_id = session_options[selected_label]
+
+    registered_players = parse_players(all_data)
+    session_players = parse_session_players(all_data, session_id)
+
+    standings_df, matrix_df = _build_session_standings_and_matrix(
+        all_data=all_data,
+        session_id=session_id,
+        registered_players=registered_players,
+        session_players=session_players,
+    )
+
+    if standings_df.empty or len(matrix_df) <= 1:
+        st.caption("この対局日の半荘結果はまだありません。")
+        return
+
+    st.markdown("**総合順位・合計pt**")
+    st.dataframe(standings_df, hide_index=True, width="stretch")
+
+    st.markdown("**半荘ごとのpt・合計**")
+    st.dataframe(matrix_df, hide_index=True, width="stretch")
 
 
 def render_player_page(ctx: dict):
@@ -493,29 +725,58 @@ def render_win_page(ctx: dict):
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
 
-    # スマホ一画面に多くの選択肢をぎゅっと並べつつ、最下部固定ボタンの余白を確保
+    # スマホでも columns が縦積みにならず横並びを維持するためのCSS＋最下部固定ボタン
     st.markdown(
         """
         <style>
         .block-container {
-            padding-top: 0.85rem !important;
+            padding-top: 0.75rem !important;
             padding-bottom: 5.5rem !important;
-            padding-left: 0.65rem !important;
-            padding-right: 0.65rem !important;
+            padding-left: 0.55rem !important;
+            padding-right: 0.55rem !important;
+            max-width: 100% !important;
+        }
+        /* スマホ幅でも横並びを維持 */
+        div[data-testid="stHorizontalBlock"] {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: flex-start !important;
+            gap: 0.35rem !important;
+            width: 100% !important;
+        }
+        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
+            flex: 1 1 0 !important;
+            min-width: 0 !important;
+            width: auto !important;
         }
         div[data-testid="stVerticalBlock"] > div {
-            gap: 0.22rem !important;
+            gap: 0.2rem !important;
         }
         div[data-testid="stCheckbox"] label,
-        div[data-testid="stRadio"] label {
+        div[data-testid="stRadio"] label,
+        div[data-testid="stSegmentedControl"] button {
+            font-size: 0.78rem !important;
+            line-height: 1.2 !important;
+        }
+        div[data-testid="stCheckbox"] label {
             margin-bottom: 0px !important;
             padding-top: 0px !important;
             padding-bottom: 0px !important;
-            font-size: 0.84rem !important;
-            line-height: 1.25 !important;
+        }
+        div[data-testid="stCheckbox"] label p {
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+            font-size: 0.78rem !important;
+        }
+        div[data-testid="stSegmentedControl"] button {
+            padding-left: 0.3rem !important;
+            padding-right: 0.3rem !important;
+            min-width: 0 !important;
         }
         div[data-testid="stCheckbox"] {
-            min-height: 1.5rem !important;
+            min-height: 1.45rem !important;
         }
         hr {
             margin-top: 0.35rem !important;
@@ -573,7 +834,15 @@ def render_win_page(ctx: dict):
         if session_id is not None:
             session_players = parse_session_players(all_data, session_id)
 
-    candidate_players = session_players if session_players else all_players
+    # その日の参加者（未設定や通算扱いの場合は全プレイヤー）をメインの選択肢にする
+    primary_players = (
+        session_players
+        if (session_id is not None and session_players)
+        else all_players
+    )
+    other_players_pool = [
+        p for p in all_players if p not in primary_players
+    ]
 
     if st.session_state.pending_win is not None:
         pending = st.session_state.pending_win
@@ -615,11 +884,33 @@ def render_win_page(ctx: dict):
                 st.rerun()
 
     else:
-        p_col, wt_col, ht_col = st.columns([1.4, 1.0, 1.0])
-        with p_col:
-            player = st.selectbox(
-                "和了者", candidate_players, key="win_player_select"
+        # 和了者をツモ/ロン・門前/鳴きと同じく最初から並べて選択
+        picked_primary = st.segmented_control(
+            "和了者（当日の参加者）",
+            primary_players,
+            default=primary_players[0],
+            key="win_player_seg",
+        )
+        if not picked_primary:
+            picked_primary = primary_players[0]
+
+        # 例外対応：その他の人もリスト選択で選べるようにする
+        exception_candidates = (
+            other_players_pool
+            if other_players_pool
+            else [p for p in all_players if p != picked_primary]
+        )
+        player = picked_primary
+        if exception_candidates:
+            other_choice = st.selectbox(
+                "その他の人（例外）",
+                ["— 並んでいる人から選ぶ —"] + exception_candidates,
+                key="win_player_other_select",
             )
+            if other_choice != "— 並んでいる人から選ぶ —":
+                player = other_choice
+
+        wt_col, ht_col = st.columns(2)
         with wt_col:
             win_type = st.segmented_control(
                 "方法",
@@ -641,18 +932,36 @@ def render_win_page(ctx: dict):
 
         loser = None
         if win_type == "ロン":
-            other_players = [p for p in candidate_players if p != player]
-            if not other_players:
-                st.error("放銃者を選択できる他のプレイヤーがいません")
-            else:
-                loser = st.segmented_control(
-                    "放銃者",
-                    other_players,
-                    default=other_players[0],
-                    key="win_loser_ctrl",
+            loser_primary = [p for p in primary_players if p != player]
+            loser_extra = [
+                p
+                for p in all_players
+                if p != player and p not in loser_primary
+            ]
+            if loser_primary:
+                picked_loser = st.segmented_control(
+                    "放銃者（当日の参加者）",
+                    loser_primary,
+                    default=loser_primary[0],
+                    key="win_loser_seg",
                 )
-                if not loser:
-                    loser = other_players[0]
+                loser = picked_loser or loser_primary[0]
+                if loser_extra:
+                    other_loser = st.selectbox(
+                        "放銃者：その他の人（例外）",
+                        ["— 並んでいる人から選ぶ —"] + loser_extra,
+                        key="win_loser_other_select",
+                    )
+                    if other_loser != "— 並んでいる人から選ぶ —":
+                        loser = other_loser
+            elif loser_extra:
+                loser = st.selectbox(
+                    "放銃者",
+                    loser_extra,
+                    key="win_loser_fallback_select",
+                )
+            else:
+                st.error("放銃者を選択できる他のプレイヤーがいません")
 
         st.divider()
         selected: dict[str, int] = {}
@@ -694,12 +1003,26 @@ def render_win_page(ctx: dict):
                 if d_cnt > 0:
                     selected[d_name] = d_cnt
 
-        # 「よく使う役＋1翻＋2翻」を1か所に集約（ピンフ/平和統合・白發中除外）
+        # 「よく使う役・1翻・2翻＋ホンイツ・チンイツ」を1か所に集約
+        # 1) リーチ類を最優先で先頭行付近に配置
+        # 2) よく使う役・ホンイツ/チンイツ・1翻/2翻を配置
+        # 3) 出現頻度が低めの役（槍槓・嶺上開花・小三元・三槓子・三色同刻）は一覧の下側に配置
         all_yaku_names = (
             set(yaku_df["役名"].dropna().astype(str).str.strip().tolist())
             if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns
             else set()
         )
+
+        riichi_ordered: list[str] = []
+        for r_name in RIICHI_PRIORITY_ORDER:
+            r_clean = _normalize_yaku_display_name(r_name, all_yaku_names)
+            if (
+                r_clean in all_yaku_names
+                and r_clean not in dora_yaku
+                and r_clean not in EXCLUDED_SINGLE_HONORS
+                and r_clean not in riichi_ordered
+            ):
+                riichi_ordered.append(r_clean)
 
         quick_ordered: list[str] = []
         for q in quick_yaku_candidates:
@@ -708,12 +1031,31 @@ def render_win_page(ctx: dict):
                 q_clean in all_yaku_names
                 and q_clean not in dora_yaku
                 and q_clean not in EXCLUDED_SINGLE_HONORS
+                and q_clean not in riichi_ordered
                 and q_clean not in quick_ordered
             ):
                 quick_ordered.append(q_clean)
 
+        promoted_ordered: list[str] = []
+        for p_name in TOP_PROMOTED_YAKU:
+            p_clean = _normalize_yaku_display_name(p_name, all_yaku_names)
+            if (
+                p_clean in all_yaku_names
+                and p_clean not in dora_yaku
+                and p_clean not in EXCLUDED_SINGLE_HONORS
+                and p_clean not in riichi_ordered
+                and p_clean not in quick_ordered
+                and p_clean not in promoted_ordered
+            ):
+                promoted_ordered.append(p_clean)
+
+        already_picked = set(riichi_ordered) | set(quick_ordered) | set(promoted_ordered)
+        low_freq_set = set(LOW_FREQ_YAKU_ORDER)
+
         han1_names: list[str] = []
         han2_names: list[str] = []
+        low_freq_found: list[str] = []
+
         if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns:
             for _, row in yaku_df.iterrows():
                 raw_y = str(row.get("役名", "")).strip()
@@ -724,8 +1066,12 @@ def render_win_page(ctx: dict):
                     not y_name
                     or y_name in dora_yaku
                     or y_name in EXCLUDED_SINGLE_HONORS
-                    or y_name in quick_ordered
+                    or y_name in already_picked
                 ):
+                    continue
+                if raw_y in low_freq_set or y_name in low_freq_set:
+                    if y_name not in low_freq_found:
+                        low_freq_found.append(y_name)
                     continue
                 han_val_row = _extract_row_han(row, hand_type)
                 if han_val_row == 1 and y_name not in han1_names:
@@ -733,7 +1079,23 @@ def render_win_page(ctx: dict):
                 elif han_val_row == 2 and y_name not in han2_names:
                     han2_names.append(y_name)
 
-        consolidated_names = quick_ordered + han1_names + han2_names
+        low_freq_ordered: list[str] = []
+        for lf in LOW_FREQ_YAKU_ORDER:
+            lf_clean = _normalize_yaku_display_name(lf, all_yaku_names)
+            if lf_clean in low_freq_found and lf_clean not in low_freq_ordered:
+                low_freq_ordered.append(lf_clean)
+        for lf_rem in low_freq_found:
+            if lf_rem not in low_freq_ordered:
+                low_freq_ordered.append(lf_rem)
+
+        consolidated_names = (
+            riichi_ordered
+            + quick_ordered
+            + promoted_ordered
+            + han1_names
+            + han2_names
+            + low_freq_ordered
+        )
 
         if consolidated_names:
             st.markdown("**よく使う役・1翻・2翻**")

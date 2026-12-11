@@ -52,6 +52,7 @@ from ui_pages import (
     render_game_page,
     render_player_page,
     render_session_page,
+    render_today_results_page,
     render_win_page,
 )
 
@@ -104,13 +105,13 @@ MENU_PAGES = [
     "対局日管理",
     "半荘登録",
     "和了登録",
+    "本日の結果",
     "分析",
 ]
 
 DORA_YAKU = ["ドラ", "赤ドラ", "裏ドラ"]
 SPECIAL_YAKU = ["役牌", "ドラ", "赤ドラ", "裏ドラ"]
 FU_PRESETS = ["20", "25", "30", "40", "50", "その他"]
-# ピンフと平和は同一扱いとし、白・發・中は役牌側でまとめるため除外
 QUICK_YAKU_CANDIDATES = [
     "リーチ",
     "立直",
@@ -811,5 +812,7 @@ elif page == "半荘登録":
     render_game_page(ctx)
 elif page == "和了登録":
     render_win_page(ctx)
+elif page == "本日の結果":
+    render_today_results_page(ctx)
 elif page == "分析":
     render_analysis_page(ctx)

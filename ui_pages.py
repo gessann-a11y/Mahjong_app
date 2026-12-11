@@ -1,3 +1,4 @@
+import inspect
 import pandas as pd
 import streamlit as st
 
@@ -53,6 +54,58 @@ def _normalize_yaku_display_name(raw_name: str, existing_names: set[str]) -> str
     if clean == "平和" and "ピンフ" in existing_names:
         return "ピンフ"
     return clean
+
+
+def _invoke_ai_analyzer(
+    analyze_fn,
+    summary_rows: list[dict],
+    extra_context: dict,
+    scope_label: str,
+) -> str:
+    """
+    ai_analyzer.analyze_play_style_with_ai のシグネチャ差を吸収して呼び出す。
+    """
+    sig = inspect.signature(analyze_fn)
+    params = sig.parameters
+    has_var_kw = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+    attempts: list[tuple[tuple, dict]] = []
+
+    kw_candidate: dict = {}
+    for key, val in [
+        ("summary_rows", summary_rows),
+        ("rows", summary_rows),
+        ("stats_rows", summary_rows),
+        ("data", summary_rows),
+        ("scope_label", scope_label),
+        ("period_label", scope_label),
+        ("title", f"本日の結果（{scope_label}）"),
+        ("extra_context", extra_context),
+        ("context", extra_context),
+    ]:
+        if has_var_kw or key in params:
+            kw_candidate[key] = val
+    if kw_candidate:
+        attempts.append(((), kw_candidate))
+
+    attempts.append(((summary_rows, extra_context), {}))
+    attempts.append(((summary_rows, scope_label), {}))
+    attempts.append(((summary_rows,), {}))
+
+    last_err = None
+    for args, kwargs in attempts:
+        try:
+            res = analyze_fn(*args, **kwargs)
+            return str(res)
+        except TypeError as e:
+            last_err = e
+            continue
+
+    if last_err is not None:
+        raise last_err
+    return str(analyze_fn(summary_rows))
 
 
 def _build_session_standings_and_matrix(
@@ -195,7 +248,9 @@ def _build_session_standings_and_matrix(
             if gid in player_stats[p]["by_game"]:
                 val = round(player_stats[p]["by_game"][gid], 1)
                 row_dict[p] = (
-                    f"{int(val):+d}" if float(val).is_integer() else f"{val:+.1f}"
+                    f"{int(val):+d}"
+                    if float(val).is_integer()
+                    else f"{val:+.1f}"
                 )
             else:
                 row_dict[p] = "—"
@@ -206,7 +261,9 @@ def _build_session_standings_and_matrix(
         for p in sorted_players:
             t_val = round(player_stats[p]["total_pt"], 1)
             total_row[p] = (
-                f"{int(t_val):+d}" if float(t_val).is_integer() else f"{t_val:+.1f}"
+                f"{int(t_val):+d}"
+                if float(t_val).is_integer()
+                else f"{t_val:+.1f}"
             )
         matrix_rows.append(total_row)
 
@@ -215,17 +272,22 @@ def _build_session_standings_and_matrix(
 
 
 def render_today_results_page(ctx: dict):
+    active_book = ctx["active_book"]
     sessions = ctx["sessions"]
     default_session_label = ctx["default_session_label"]
     today_str = ctx["today_str"]
     all_data = ctx["all_data"]
     parse_players = ctx["parse_players"]
     parse_session_players = ctx["parse_session_players"]
+    build_session_review_payload = ctx.get("build_session_review_payload")
+    analyze_play_style_with_ai = ctx.get("analyze_play_style_with_ai")
 
     st.subheader("本日の結果")
 
     if not sessions:
-        st.info(f"今日の対局日（{today_str}）や過去の対局日がまだありません。「対局日管理」または「半荘登録」から半荘を記録してください。")
+        st.info(
+            f"今日の対局日（{today_str}）や過去の対局日がまだありません。「対局日管理」または「半荘登録」から半荘を記録してください。"
+        )
         return
 
     session_options = {f"{d} (ID:{sid})": sid for sid, d in sessions}
@@ -263,6 +325,53 @@ def render_today_results_page(ctx: dict):
 
     st.markdown("**半荘ごとのpt・合計**")
     st.dataframe(matrix_df, hide_index=True, width="stretch")
+
+    ai_state_key = "today_results_ai_analysis"
+    stored_ai = st.session_state.get(ai_state_key)
+    current_scope_key = f"{active_book}::{session_id}"
+    if stored_ai and stored_ai.get("scope_key") != current_scope_key:
+        st.session_state.pop(ai_state_key, None)
+        stored_ai = None
+
+    st.divider()
+    st.markdown("**AIによる本日の分析**")
+    if callable(analyze_play_style_with_ai) and callable(
+        build_session_review_payload
+    ):
+        if st.button(
+            "AIによる分析を実行", type="primary", width="stretch", key="btn_today_ai_analyze"
+        ):
+            target_players = (
+                list(dict.fromkeys(session_players + registered_players))
+                if (session_players or registered_players)
+                else standings_df["プレイヤー"].tolist()
+            )
+            summary_rows, extra_context = build_session_review_payload(
+                all_data=all_data,
+                players=target_players,
+                session_id=session_id,
+                scope_label=selected_label,
+            )
+            with st.spinner("AIが本日の対局結果を分析中..."):
+                try:
+                    ai_text = _invoke_ai_analyzer(
+                        analyze_play_style_with_ai,
+                        summary_rows=summary_rows,
+                        extra_context=extra_context,
+                        scope_label=selected_label,
+                    )
+                    st.session_state[ai_state_key] = {
+                        "scope_key": current_scope_key,
+                        "text": ai_text,
+                    }
+                    stored_ai = st.session_state[ai_state_key]
+                except Exception as e:
+                    st.error(f"AI分析の実行中にエラーが発生しました: {e}")
+
+        if stored_ai and stored_ai.get("text"):
+            st.markdown(stored_ai["text"])
+    else:
+        st.caption("AI分析機能が利用できません。")
 
 
 def render_player_page(ctx: dict):
