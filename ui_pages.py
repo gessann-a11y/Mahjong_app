@@ -122,111 +122,6 @@ def _invoke_ai_analyzer(
     return _format_ai_comment_text(analyze_fn(summary_rows))
 
 
-def _find_draw_saver_fn(ctx: dict, fallback_win_fn):
-    for key in ("save_draw", "save_ryukyoku", "record_draw", "save_draw_record"):
-        fn = ctx.get(key)
-        if callable(fn):
-            return fn
-    try:
-        import db_gsheet as _db
-
-        for name in (
-            "save_draw",
-            "save_ryukyoku",
-            "record_draw",
-            "save_draw_record",
-        ):
-            fn = getattr(_db, name, None)
-            if callable(fn):
-                return fn
-    except Exception:
-        pass
-    return fallback_win_fn
-
-
-def _invoke_draw_saver(
-    saver_fn,
-    *,
-    player: str,
-    yaku_name: str,
-    han: int,
-    fu: int,
-    hand_type: str,
-    session_id,
-    book_target: str,
-    run_with_retry=None,
-):
-    payload_dict = {
-        "kind": "draw",
-        "win_type": "流局",
-        "player": player,
-        "yaku": {yaku_name: han} if yaku_name else {},
-        "selected": {yaku_name: han} if yaku_name else {},
-        "han": han,
-        "fu": fu,
-        "hand_type": hand_type,
-        "session_id": session_id,
-        "book_target": book_target,
-    }
-
-    sig = inspect.signature(saver_fn)
-    params = sig.parameters
-    has_var_kw = any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-    )
-
-    attempts: list[tuple[tuple, dict]] = []
-
-    kw: dict = {}
-    for k, v in [
-        ("player", player),
-        ("yaku_name", yaku_name),
-        ("yaku", {yaku_name: han} if yaku_name else {}),
-        ("selected", {yaku_name: han} if yaku_name else {}),
-        ("han", han),
-        ("fu", fu),
-        ("hand_type", hand_type),
-        ("win_type", "流局"),
-        ("session_id", session_id),
-        ("book_target", book_target),
-        ("payload", payload_dict),
-    ]:
-        if has_var_kw or k in params:
-            kw[k] = v
-    if kw:
-        attempts.append(((), kw))
-
-    if yaku_name:
-        attempts.append(
-            (
-                (player, {yaku_name: han}),
-                {
-                    "win_type": "流局",
-                    "session_id": session_id,
-                    "hand_type": hand_type,
-                    "fu": fu,
-                    "han": han,
-                    "book_target": book_target,
-                },
-            )
-        )
-    attempts.append(((payload_dict,), {}))
-
-    last_err = None
-    for args, kwargs in attempts:
-        try:
-            if callable(run_with_retry):
-                return run_with_retry(saver_fn, *args, **kwargs)
-            return saver_fn(*args, **kwargs)
-        except TypeError as e:
-            last_err = e
-            continue
-
-    if last_err is not None:
-        raise last_err
-    return saver_fn(player, {yaku_name: han} if yaku_name else {})
-
-
 def _render_latest_data_sync_bar(ctx: dict, key_suffix: str):
     force_refresh_fn = ctx.get("force_refresh_all_data")
     set_flash = ctx.get("set_flash")
@@ -1069,10 +964,6 @@ def render_win_page(ctx: dict):
     if not callable(save_win_fn):
         from db_gsheet import save_win as save_win_fn
 
-    if st.session_state.pop("win_manual_reset_requested", False):
-        st.session_state["win_manual_yaku_name"] = ""
-        st.session_state["win_manual_yaku_han"] = 1
-
     st.markdown(
         """
         <style>
@@ -1561,6 +1452,29 @@ def render_win_page(ctx: dict):
                             selected[name] = 1
 
     st.divider()
+    st.markdown("**手入力**")
+    manual_yaku_col, manual_han_col = st.columns([2.2, 1.0])
+    with manual_yaku_col:
+        manual_yaku_name = st.text_input(
+            "役名",
+            placeholder="役名",
+            label_visibility="collapsed",
+            key="win_manual_yaku_name",
+        ).strip()
+    with manual_han_col:
+        manual_yaku_han = int(
+            st.number_input(
+                "ハン数",
+                min_value=1,
+                max_value=99,
+                value=1,
+                step=1,
+                label_visibility="collapsed",
+                key="win_manual_yaku_han",
+            )
+        )
+
+    st.divider()
 
     fu_choice = st.segmented_control(
         "符",
@@ -1586,31 +1500,58 @@ def render_win_page(ctx: dict):
     else:
         fu_val = int(fu_choice)
 
-    def _build_live_summary_text(current_han: int) -> str:
-        method_label = (
-            f"ロン→{loser}" if (win_type == "ロン" and loser) else win_type
-        )
-        yaku_text = (
-            "、".join(
-                f"{k}×{v}" if k in special_yaku else k
-                for k, v in selected.items()
-            )
-            if selected
-            else "役未選択"
-        )
-        return (
-            f"【{player}】{method_label}／{hand_type}｜"
-            f"{yaku_text}（{current_han}翻 {fu_val}符）"
-        )
-
     base_auto_han = calc_auto_han_from_master(
         yaku_df, selected, hand_type=hand_type
     )
     extra_manual_han = 0
-    preview_han_val = base_auto_han + extra_manual_han
+
+    if manual_yaku_name:
+        if manual_yaku_name in selected:
+            prev_han_from_master = (
+                _extract_row_han(
+                    yaku_df[
+                        yaku_df["役名"].astype(str).str.strip()
+                        == manual_yaku_name
+                    ].iloc[0],
+                    hand_type,
+                )
+                if (
+                    yaku_df is not None
+                    and not yaku_df.empty
+                    and "役名" in yaku_df.columns
+                    and not yaku_df[
+                        yaku_df["役名"].astype(str).str.strip()
+                        == manual_yaku_name
+                    ].empty
+                )
+                else 0
+            )
+            selected[manual_yaku_name] = manual_yaku_han
+            extra_manual_han += manual_yaku_han - (prev_han_from_master or 0)
+        else:
+            selected[manual_yaku_name] = manual_yaku_han
+            extra_manual_han += manual_yaku_han
+
+    han_val = max(1, base_auto_han + extra_manual_han)
+
+    method_label = (
+        f"ロン→{loser}" if (win_type == "ロン" and loser) else win_type
+    )
+    yaku_summary = (
+        "、".join(
+            f"{k}×{v}" if k in special_yaku else k
+            for k, v in selected.items()
+        )
+        if selected
+        else "役未選択"
+    )
+    live_summary_text = (
+        f"【{player}】{method_label}／{hand_type}｜"
+        f"{yaku_summary}（{han_val}翻 {fu_val}符）"
+    )
 
     st.markdown(
-        f'<div id="sticky-win-submit-anchor" class="win-live-mini-bar">{html.escape(_build_live_summary_text(preview_han_val))}</div>',
+        f'<div id="sticky-win-submit-anchor" class="win-live-mini-bar">{html.escape(live_summary_text)}</div>',
         unsafe_allow_html=True,
     )
     if st.button(
@@ -1628,7 +1569,6 @@ def render_win_page(ctx: dict):
             st.error("放銃したプレイヤーを選択してください")
         else:
             st.session_state.submitting_win = True
-            han_val = preview_han_val
             try:
                 if callable(run_with_retry):
                     run_with_retry(
@@ -1689,119 +1629,6 @@ def render_win_page(ctx: dict):
                 st.rerun()
             finally:
                 st.session_state.submitting_win = False
-
-    st.divider()
-    st.markdown("**流局**")
-    manual_yaku_col, manual_han_col = st.columns([2.2, 1.0])
-    with manual_yaku_col:
-        manual_yaku_name = st.text_input(
-            "役名",
-            placeholder="役名",
-            label_visibility="collapsed",
-            key="win_manual_yaku_name",
-        ).strip()
-    with manual_han_col:
-        manual_yaku_han = int(
-            st.number_input(
-                "ハン数",
-                min_value=1,
-                max_value=99,
-                value=1,
-                step=1,
-                label_visibility="collapsed",
-                key="win_manual_yaku_han",
-            )
-        )
-
-    if manual_yaku_name:
-        if manual_yaku_name in selected:
-            prev_han_from_master = (
-                _extract_row_han(
-                    yaku_df[
-                        yaku_df["役名"].astype(str).str.strip()
-                        == manual_yaku_name
-                    ].iloc[0],
-                    hand_type,
-                )
-                if (
-                    yaku_df is not None
-                    and not yaku_df.empty
-                    and "役名" in yaku_df.columns
-                    and not yaku_df[
-                        yaku_df["役名"].astype(str).str.strip()
-                        == manual_yaku_name
-                    ].empty
-                )
-                else 0
-            )
-            selected[manual_yaku_name] = manual_yaku_han
-            extra_manual_han += manual_yaku_han - (prev_han_from_master or 0)
-        else:
-            selected[manual_yaku_name] = manual_yaku_han
-            extra_manual_han += manual_yaku_han
-
-        updated_han_val = max(1, base_auto_han + extra_manual_han)
-        st.markdown(
-            f'<div id="sticky-win-submit-anchor" class="win-live-mini-bar">{html.escape(_build_live_summary_text(updated_han_val))}</div>',
-            unsafe_allow_html=True,
-        )
-
-    if st.button(
-        "流局を保存",
-        width="stretch",
-        disabled=bool(st.session_state.get("submitting_draw", False)),
-        key="btn_save_draw",
-    ):
-        st.session_state["submitting_draw"] = True
-        draw_han = max(1, manual_yaku_han)
-        try:
-            draw_saver = _find_draw_saver_fn(ctx, save_win_fn)
-            _invoke_draw_saver(
-                draw_saver,
-                player=player,
-                yaku_name=manual_yaku_name,
-                han=draw_han,
-                fu=fu_val,
-                hand_type=hand_type,
-                session_id=session_id,
-                book_target=active_book,
-                run_with_retry=run_with_retry,
-            )
-            st.session_state["win_manual_reset_requested"] = True
-            try:
-                clear_all_caches()
-            except Exception:
-                pass
-            label_desc = (
-                f"{manual_yaku_name}（{draw_han}翻）"
-                if manual_yaku_name
-                else f"流局（{draw_han}翻）"
-            )
-            set_flash(
-                "success", f"{label_desc}をスプレッドシートに記録しました！"
-            )
-            st.rerun()
-        except Exception as e:
-            if callable(enqueue_failed_write):
-                enqueue_failed_write(
-                    {
-                        "kind": "draw",
-                        "book_target": active_book,
-                        "player": player,
-                        "yaku_name": manual_yaku_name,
-                        "han": draw_han,
-                        "fu": fu_val,
-                        "hand_type": hand_type,
-                        "session_id": session_id,
-                    }
-                )
-            set_flash(
-                "error",
-                f"スプレッドシートへの流局記録に失敗したため「未送信控え」に保存しました。（詳細: {e}）",
-            )
-            st.rerun()
-        finally:
-            st.session_state["submitting_draw"] = False
 
     st.divider()
     st.subheader("直近の和了履歴（取り消し可）")
