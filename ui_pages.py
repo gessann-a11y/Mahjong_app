@@ -3,6 +3,28 @@ import streamlit as st
 
 
 EXCLUDED_SINGLE_HONORS = {"白", "發", "発", "中"}
+RIICHI_PRIORITY_ORDER = [
+    "リーチ",
+    "立直",
+    "ダブルリーチ",
+    "ダブリー",
+    "ダブル立直",
+    "オープンリーチ",
+    "プンリー",
+]
+TOP_PROMOTED_YAKU = [
+    "混一色",
+    "ホンイツ",
+    "清一色",
+    "チンイツ",
+]
+LOW_FREQ_YAKU_ORDER = [
+    "槍槓",
+    "嶺上開花",
+    "小三元",
+    "三槓子",
+    "三色同刻",
+]
 
 
 def _extract_row_han(row: pd.Series, hand_type: str) -> int | None:
@@ -602,7 +624,15 @@ def render_win_page(ctx: dict):
         if session_id is not None:
             session_players = parse_session_players(all_data, session_id)
 
-    candidate_players = session_players if session_players else all_players
+    # その日の参加者（未設定や通算扱いの場合は全プレイヤー）をメインの選択肢にする
+    primary_players = (
+        session_players
+        if (session_id is not None and session_players)
+        else all_players
+    )
+    other_players_pool = [
+        p for p in all_players if p not in primary_players
+    ]
 
     if st.session_state.pending_win is not None:
         pending = st.session_state.pending_win
@@ -644,11 +674,33 @@ def render_win_page(ctx: dict):
                 st.rerun()
 
     else:
-        p_col, wt_col, ht_col = st.columns([1.2, 1.0, 1.0])
-        with p_col:
-            player = st.selectbox(
-                "和了者", candidate_players, key="win_player_select"
+        # 和了者をツモ/ロン・門前/鳴きと同じく最初から並べて選択
+        picked_primary = st.segmented_control(
+            "和了者（当日の参加者）",
+            primary_players,
+            default=primary_players[0],
+            key="win_player_seg",
+        )
+        if not picked_primary:
+            picked_primary = primary_players[0]
+
+        # 例外対応：その他の人もリスト選択で選べるようにする
+        exception_candidates = (
+            other_players_pool
+            if other_players_pool
+            else [p for p in all_players if p != picked_primary]
+        )
+        player = picked_primary
+        if exception_candidates:
+            other_choice = st.selectbox(
+                "その他の人（例外）",
+                ["— 並んでいる人から選ぶ —"] + exception_candidates,
+                key="win_player_other_select",
             )
+            if other_choice != "— 並んでいる人から選ぶ —":
+                player = other_choice
+
+        wt_col, ht_col = st.columns(2)
         with wt_col:
             win_type = st.segmented_control(
                 "方法",
@@ -670,18 +722,36 @@ def render_win_page(ctx: dict):
 
         loser = None
         if win_type == "ロン":
-            other_players = [p for p in candidate_players if p != player]
-            if not other_players:
-                st.error("放銃者を選択できる他のプレイヤーがいません")
-            else:
-                loser = st.segmented_control(
-                    "放銃者",
-                    other_players,
-                    default=other_players[0],
-                    key="win_loser_ctrl",
+            loser_primary = [p for p in primary_players if p != player]
+            loser_extra = [
+                p
+                for p in all_players
+                if p != player and p not in loser_primary
+            ]
+            if loser_primary:
+                picked_loser = st.segmented_control(
+                    "放銃者（当日の参加者）",
+                    loser_primary,
+                    default=loser_primary[0],
+                    key="win_loser_seg",
                 )
-                if not loser:
-                    loser = other_players[0]
+                loser = picked_loser or loser_primary[0]
+                if loser_extra:
+                    other_loser = st.selectbox(
+                        "放銃者：その他の人（例外）",
+                        ["— 並んでいる人から選ぶ —"] + loser_extra,
+                        key="win_loser_other_select",
+                    )
+                    if other_loser != "— 並んでいる人から選ぶ —":
+                        loser = other_loser
+            elif loser_extra:
+                loser = st.selectbox(
+                    "放銃者",
+                    loser_extra,
+                    key="win_loser_fallback_select",
+                )
+            else:
+                st.error("放銃者を選択できる他のプレイヤーがいません")
 
         st.divider()
         selected: dict[str, int] = {}
@@ -723,12 +793,26 @@ def render_win_page(ctx: dict):
                 if d_cnt > 0:
                     selected[d_name] = d_cnt
 
-        # 「よく使う役＋1翻＋2翻」を1か所に集約（ピンフ/平和統合・白發中除外）
+        # 「よく使う役・1翻・2翻＋ホンイツ・チンイツ」を1か所に集約
+        # 1) リーチ類を最優先で先頭行付近に配置
+        # 2) よく使う役・ホンイツ/チンイツ・1翻/2翻を配置
+        # 3) 出現頻度が低めの役（槍槓・嶺上開花・小三元・三槓子・三色同刻）は一覧の下側に配置
         all_yaku_names = (
             set(yaku_df["役名"].dropna().astype(str).str.strip().tolist())
             if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns
             else set()
         )
+
+        riichi_ordered: list[str] = []
+        for r_name in RIICHI_PRIORITY_ORDER:
+            r_clean = _normalize_yaku_display_name(r_name, all_yaku_names)
+            if (
+                r_clean in all_yaku_names
+                and r_clean not in dora_yaku
+                and r_clean not in EXCLUDED_SINGLE_HONORS
+                and r_clean not in riichi_ordered
+            ):
+                riichi_ordered.append(r_clean)
 
         quick_ordered: list[str] = []
         for q in quick_yaku_candidates:
@@ -737,12 +821,31 @@ def render_win_page(ctx: dict):
                 q_clean in all_yaku_names
                 and q_clean not in dora_yaku
                 and q_clean not in EXCLUDED_SINGLE_HONORS
+                and q_clean not in riichi_ordered
                 and q_clean not in quick_ordered
             ):
                 quick_ordered.append(q_clean)
 
+        promoted_ordered: list[str] = []
+        for p_name in TOP_PROMOTED_YAKU:
+            p_clean = _normalize_yaku_display_name(p_name, all_yaku_names)
+            if (
+                p_clean in all_yaku_names
+                and p_clean not in dora_yaku
+                and p_clean not in EXCLUDED_SINGLE_HONORS
+                and p_clean not in riichi_ordered
+                and p_clean not in quick_ordered
+                and p_clean not in promoted_ordered
+            ):
+                promoted_ordered.append(p_clean)
+
+        already_picked = set(riichi_ordered) | set(quick_ordered) | set(promoted_ordered)
+        low_freq_set = set(LOW_FREQ_YAKU_ORDER)
+
         han1_names: list[str] = []
         han2_names: list[str] = []
+        low_freq_found: list[str] = []
+
         if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns:
             for _, row in yaku_df.iterrows():
                 raw_y = str(row.get("役名", "")).strip()
@@ -753,8 +856,12 @@ def render_win_page(ctx: dict):
                     not y_name
                     or y_name in dora_yaku
                     or y_name in EXCLUDED_SINGLE_HONORS
-                    or y_name in quick_ordered
+                    or y_name in already_picked
                 ):
+                    continue
+                if raw_y in low_freq_set or y_name in low_freq_set:
+                    if y_name not in low_freq_found:
+                        low_freq_found.append(y_name)
                     continue
                 han_val_row = _extract_row_han(row, hand_type)
                 if han_val_row == 1 and y_name not in han1_names:
@@ -762,7 +869,23 @@ def render_win_page(ctx: dict):
                 elif han_val_row == 2 and y_name not in han2_names:
                     han2_names.append(y_name)
 
-        consolidated_names = quick_ordered + han1_names + han2_names
+        low_freq_ordered: list[str] = []
+        for lf in LOW_FREQ_YAKU_ORDER:
+            lf_clean = _normalize_yaku_display_name(lf, all_yaku_names)
+            if lf_clean in low_freq_found and lf_clean not in low_freq_ordered:
+                low_freq_ordered.append(lf_clean)
+        for lf_rem in low_freq_found:
+            if lf_rem not in low_freq_ordered:
+                low_freq_ordered.append(lf_rem)
+
+        consolidated_names = (
+            riichi_ordered
+            + quick_ordered
+            + promoted_ordered
+            + han1_names
+            + han2_names
+            + low_freq_ordered
+        )
 
         if consolidated_names:
             st.markdown("**よく使う役・1翻・2翻**")
