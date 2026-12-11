@@ -6,6 +6,7 @@ from ui_game_admin import render_latest_data_sync_bar
 
 
 EXCLUDED_SINGLE_HONORS = {"白", "發", "発", "中"}
+CHITOITSU_NAMES = {"七対子", "チートイツ"}
 RIICHI_PRIORITY_ORDER = [
     "リーチ",
     "立直",
@@ -92,6 +93,35 @@ def _fallback_score_summary(han: int, fu: int, win_type: str, hand_type: str) ->
     if is_tsumo:
         return f"子 {ko_tk}/{ko_to} ｜ 親 {oya_ta}オール"
     return f"子 {ko_ron} ｜ 親 {oya_ron}"
+
+
+def _resolve_target_fu_preset(
+    selected: dict[str, int],
+    win_type: str,
+    hand_type: str,
+    available_presets: list[str],
+) -> str:
+    has_chitoitsu = any(k in CHITOITSU_NAMES for k in selected.keys())
+    has_pinfu = "ピンフ" in selected
+
+    if has_chitoitsu and "25" in available_presets:
+        return "25"
+    if has_pinfu and win_type == "ツモ" and "20" in available_presets:
+        return "20"
+
+    if hand_type == "鳴き":
+        desired = "30"
+    elif win_type == "ロン":
+        desired = "40"
+    else:
+        desired = "30"
+
+    if desired in available_presets:
+        return desired
+    for fallback in ("30", "40", "20", "50"):
+        if fallback in available_presets:
+            return fallback
+    return available_presets[0] if available_presets else "30"
 
 
 def render_win_page(ctx: dict):
@@ -661,15 +691,54 @@ def render_win_page(ctx: dict):
 
     st.divider()
 
+    has_chitoitsu = any(k in CHITOITSU_NAMES for k in selected.keys())
+    has_pinfu = "ピンフ" in selected
+    effective_fu_presets = [
+        p for p in fu_presets if (has_chitoitsu or str(p).strip() != "25")
+    ]
+    if not effective_fu_presets:
+        effective_fu_presets = list(fu_presets)
+
+    rule_sig = (win_type, hand_type, has_chitoitsu, has_pinfu)
+    prev_rule_sig = st.session_state.get("win_fu_rule_sig")
+    current_preset_state = st.session_state.get("win_fu_preset")
+
+    if prev_rule_sig != rule_sig:
+        st.session_state["win_fu_rule_sig"] = rule_sig
+        if current_preset_state != "その他":
+            st.session_state["win_fu_preset"] = _resolve_target_fu_preset(
+                selected=selected,
+                win_type=win_type,
+                hand_type=hand_type,
+                available_presets=effective_fu_presets,
+            )
+    elif (
+        current_preset_state not in effective_fu_presets
+        and current_preset_state != "その他"
+    ):
+        st.session_state["win_fu_preset"] = _resolve_target_fu_preset(
+            selected=selected,
+            win_type=win_type,
+            hand_type=hand_type,
+            available_presets=effective_fu_presets,
+        )
+
+    default_fu_choice = _resolve_target_fu_preset(
+        selected=selected,
+        win_type=win_type,
+        hand_type=hand_type,
+        available_presets=effective_fu_presets,
+    )
+
     fu_choice = st.segmented_control(
         "符",
-        fu_presets,
-        default="30",
+        effective_fu_presets,
+        default=default_fu_choice,
         label_visibility="collapsed",
         key="win_fu_preset",
     )
     if not fu_choice:
-        fu_choice = "30"
+        fu_choice = default_fu_choice
 
     if fu_choice == "その他":
         fu_val = int(
