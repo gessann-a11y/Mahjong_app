@@ -627,7 +627,7 @@ def render_win_page(ctx: dict):
                 min_value=20,
                 max_value=200,
                 value=60,
-                step=5,
+                step=10,
                 key="win_fu_custom",
             )
         )
