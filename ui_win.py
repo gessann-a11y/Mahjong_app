@@ -233,6 +233,7 @@ def render_win_page(ctx: dict):
         if (session_id is not None and session_players)
         else all_players
     )
+    ctx["default_win_player"] = primary_players[0]
     other_players_pool = [
         p for p in all_players if p not in primary_players
     ]
@@ -287,6 +288,7 @@ def render_win_page(ctx: dict):
 
     loser = None
     if win_type == "ロン":
+        st.caption("放銃者")
         loser_primary = [p for p in primary_players if p != player]
         loser_extra = [
             p
