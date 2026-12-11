@@ -969,7 +969,7 @@ def render_win_page(ctx: dict):
         <style>
         .block-container {
             padding-top: 0.45rem !important;
-            padding-bottom: 8.2rem !important;
+            padding-bottom: 9.5rem !important;
             padding-left: 0.45rem !important;
             padding-right: 0.45rem !important;
             max-width: 100% !important;
@@ -1036,7 +1036,7 @@ def render_win_page(ctx: dict):
             margin-bottom: 0.15rem !important;
             font-size: 0.92rem !important;
         }
-        /* サマリーバーの白背景が2行目途中で切れないよう高さと不透明背景を明示 */
+        /* サマリーバーが複数行に増えても途中で切れず全文表示できるよう高さ制限を解除 */
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) {
             position: fixed !important;
             left: 0 !important;
@@ -1044,8 +1044,11 @@ def render_win_page(ctx: dict):
             bottom: 4.2rem !important;
             z-index: 999 !important;
             background-color: #ffffff !important;
-            padding: 0.3rem 0.65rem 0.25rem 0.65rem !important;
+            padding: 0.3rem 0.65rem 0.28rem 0.65rem !important;
+            height: auto !important;
             min-height: 2.1rem !important;
+            max-height: 45vh !important;
+            overflow-y: auto !important;
             border-top: 1px solid rgba(49, 51, 63, 0.2);
             box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.08);
         }
@@ -1054,6 +1057,7 @@ def render_win_page(ctx: dict):
             background-color: #ffffff !important;
             height: auto !important;
             min-height: 1.85rem !important;
+            max-height: none !important;
             overflow: visible !important;
         }
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) + div[data-testid="stElementContainer"] {
@@ -1068,9 +1072,10 @@ def render_win_page(ctx: dict):
         .win-live-mini-bar {
             display: block !important;
             font-size: 0.72rem !important;
-            line-height: 1.2 !important;
-            min-height: calc(0.72rem * 1.2 * 2) !important;
-            max-height: calc(0.72rem * 1.2 * 2 + 0.12rem) !important;
+            line-height: 1.25 !important;
+            height: auto !important;
+            min-height: 1.5rem !important;
+            max-height: none !important;
             color: #111827 !important;
             background-color: #ffffff !important;
             white-space: normal !important;
@@ -1447,6 +1452,29 @@ def render_win_page(ctx: dict):
                             selected[name] = 1
 
     st.divider()
+    st.markdown("**手入力**")
+    manual_yaku_col, manual_han_col = st.columns([2.2, 1.0])
+    with manual_yaku_col:
+        manual_yaku_name = st.text_input(
+            "役名",
+            placeholder="役名",
+            label_visibility="collapsed",
+            key="win_manual_yaku_name",
+        ).strip()
+    with manual_han_col:
+        manual_yaku_han = int(
+            st.number_input(
+                "ハン数",
+                min_value=1,
+                max_value=99,
+                value=1,
+                step=1,
+                label_visibility="collapsed",
+                key="win_manual_yaku_han",
+            )
+        )
+
+    st.divider()
 
     fu_choice = st.segmented_control(
         "符",
@@ -1477,6 +1505,38 @@ def render_win_page(ctx: dict):
     )
     extra_manual_han = 0
 
+    if manual_yaku_name:
+        if manual_yaku_name in selected:
+            prev_han_from_master = (
+                _extract_row_han(
+                    yaku_df[
+                        yaku_df["役名"].astype(str).str.strip()
+                        == manual_yaku_name
+                    ].iloc[0],
+                    hand_type,
+                )
+                if (
+                    yaku_df is not None
+                    and not yaku_df.empty
+                    and "役名" in yaku_df.columns
+                    and not yaku_df[
+                        yaku_df["役名"].astype(str).str.strip()
+                        == manual_yaku_name
+                    ].empty
+                )
+                else 0
+            )
+            selected[manual_yaku_name] = manual_yaku_han
+            extra_manual_han += manual_yaku_han - (prev_han_from_master or 0)
+        else:
+            selected[manual_yaku_name] = manual_yaku_han
+            extra_manual_han += manual_yaku_han
+
+    han_val = max(1, base_auto_han + extra_manual_han)
+
+    method_label = (
+        f"ロン→{loser}" if (win_type == "ロン" and loser) else win_type
+    )
     yaku_summary = (
         "、".join(
             f"{k}×{v}" if k in special_yaku else k
@@ -1485,9 +1545,9 @@ def render_win_page(ctx: dict):
         if selected
         else "役未選択"
     )
-    preview_han_val = base_auto_han + extra_manual_han
     live_summary_text = (
-        f"【{player}】 {yaku_summary} ／ {preview_han_val}翻 {fu_val}符"
+        f"【{player}】{method_label}／{hand_type}｜"
+        f"{yaku_summary}（{han_val}翻 {fu_val}符）"
     )
 
     st.markdown(
@@ -1509,7 +1569,6 @@ def render_win_page(ctx: dict):
             st.error("放銃したプレイヤーを選択してください")
         else:
             st.session_state.submitting_win = True
-            han_val = preview_han_val
             try:
                 if callable(run_with_retry):
                     run_with_retry(
@@ -1570,67 +1629,6 @@ def render_win_page(ctx: dict):
                 st.rerun()
             finally:
                 st.session_state.submitting_win = False
-
-    st.divider()
-    st.markdown("**流局**")
-    manual_yaku_col, manual_han_col = st.columns([2.2, 1.0])
-    with manual_yaku_col:
-        manual_yaku_name = st.text_input(
-            "役名",
-            placeholder="役名",
-            label_visibility="collapsed",
-            key="win_manual_yaku_name",
-        ).strip()
-    with manual_han_col:
-        manual_yaku_han = int(
-            st.number_input(
-                "ハン数",
-                min_value=1,
-                max_value=99,
-                value=1,
-                step=1,
-                label_visibility="collapsed",
-                key="win_manual_yaku_han",
-            )
-        )
-
-    if manual_yaku_name:
-        if manual_yaku_name in selected:
-            prev_han_from_master = _extract_row_han(
-                yaku_df[
-                    yaku_df["役名"].astype(str).str.strip() == manual_yaku_name
-                ].iloc[0],
-                hand_type,
-            ) if (
-                yaku_df is not None
-                and not yaku_df.empty
-                and "役名" in yaku_df.columns
-                and not yaku_df[
-                    yaku_df["役名"].astype(str).str.strip() == manual_yaku_name
-                ].empty
-            ) else 0
-            selected[manual_yaku_name] = manual_yaku_han
-            extra_manual_han += manual_yaku_han - (prev_han_from_master or 0)
-        else:
-            selected[manual_yaku_name] = manual_yaku_han
-            extra_manual_han += manual_yaku_han
-
-        yaku_summary = (
-            "、".join(
-                f"{k}×{v}" if k in special_yaku else k
-                for k, v in selected.items()
-            )
-            if selected
-            else "役未選択"
-        )
-        updated_han_val = max(1, base_auto_han + extra_manual_han)
-        updated_live_summary_text = (
-            f"【{player}】 {yaku_summary} ／ {updated_han_val}翻 {fu_val}符"
-        )
-        st.markdown(
-            f'<div id="sticky-win-submit-anchor" class="win-live-mini-bar">{html.escape(updated_live_summary_text)}</div>',
-            unsafe_allow_html=True,
-        )
 
     st.divider()
     st.subheader("直近の和了履歴（取り消し可）")

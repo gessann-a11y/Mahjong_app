@@ -50,13 +50,13 @@ from db_gsheet import (
 )
 from master_loader import load_yaku_master
 from ui_analysis import render_analysis_page
-from ui_pages import (
+from ui_game_admin import (
     render_game_page,
     render_player_page,
     render_session_page,
-    render_today_results_page,
-    render_win_page,
 )
+from ui_today_results import render_today_results_page
+from ui_win import render_win_page
 
 JST = ZoneInfo("Asia/Tokyo")
 
