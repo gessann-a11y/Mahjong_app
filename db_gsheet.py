@@ -258,10 +258,6 @@ def parse_wide_daily_summary_excel(
     sheet_name: str | int = 0,
     date_col: str | None = None,
 ) -> tuple[list[tuple[str, str, float]], list[str], list[str]]:
-    """
-    日付列 + プレイヤー横並び列のExcelを読み込み、
-    (date_str, player, point) のリスト、検出プレイヤー名一覧、日付一覧を返す。
-    """
     df = pd.read_excel(io.BytesIO(file_bytes), sheet_name=sheet_name)
     if df.empty or len(df.columns) < 2:
         return [], [], []
@@ -301,10 +297,6 @@ def save_daily_summaries_batch(
     source: str = "excel_wide_import",
     book_target: str | None = None,
 ):
-    """
-    daily_summaries に日次合計ptを保存する。
-    同一（date, player）が存在する場合は上書き更新する。
-    """
     if not records:
         return
     ws = get_worksheet("daily_summaries", book_target)
@@ -336,7 +328,6 @@ def save_daily_summaries_batch(
 
 
 def parse_daily_summary_by_date(all_data: dict) -> dict[str, dict[str, float]]:
-    """daily_summaries から {date_str: {player: total_pt}} を返す"""
     rows = all_data.get("daily_summaries", [])
     by_date: dict[str, dict[str, float]] = {}
     for r in rows[1:]:
@@ -351,28 +342,36 @@ def parse_daily_summary_by_date(all_data: dict) -> dict[str, dict[str, float]]:
 
 
 # ------------------------
-# 書き込み・削除系（必要シートのみ取得）
+# 書き込み・削除系（追記優先・フォールバック強化）
 # ------------------------
 def add_player(name, book_target: str | None = None):
     clean_name = str(name).strip()
     if not clean_name:
         return
     ws = get_worksheet("players", book_target)
-    existing = [
-        r[0].strip() for r in ws.get_all_values()[1:] if r and r[0].strip()
-    ]
-    if clean_name not in existing:
-        ws.append_row([_sanitize_cell(clean_name)])
+    try:
+        existing = [
+            r[0].strip() for r in ws.get_all_values()[1:] if r and r[0].strip()
+        ]
+        if clean_name in existing:
+            return
+    except Exception:
+        pass
+    ws.append_row([_sanitize_cell(clean_name)])
 
 
 def create_session(play_date, book_target: str | None = None):
     ws = get_worksheet("sessions", book_target)
-    rows = ws.get_all_values()
     target_date = str(play_date).strip()
-    for r in rows[1:]:
-        if len(r) >= 2 and r[1].strip() == target_date:
-            return
-    next_id = _next_id_from_rows(rows, 0)
+    next_id = int(datetime.now(JST).timestamp() * 1000) % 1000000000
+    try:
+        rows = ws.get_all_values()
+        for r in rows[1:]:
+            if len(r) >= 2 and r[1].strip() == target_date:
+                return
+        next_id = _next_id_from_rows(rows, 0)
+    except Exception:
+        pass
     ws.append_row([next_id, _sanitize_cell(target_date)])
 
 
@@ -401,26 +400,32 @@ def add_session_players(session_id, players, book_target: str | None = None):
 def create_game(
     session_id, round_no: int | None = None, book_target: str | None = None
 ):
-    sid_target = _safe_int(session_id)
+    sid_target = _safe_int(session_id, default=session_id)
     ws = get_worksheet("games", book_target)
-    rows = ws.get_all_values()
-    game_id = _next_id_from_rows(rows, 0)
 
-    if round_no is not None and _safe_int(round_no) is not None:
-        resolved_round = int(_safe_int(round_no))
-    else:
-        existing_rounds = [
-            _safe_int(r[2])
-            for r in rows[1:]
-            if len(r) >= 3 and _safe_int(r[1]) == sid_target
-        ]
-        valid_rounds = [
-            rn for rn in existing_rounds if rn is not None and rn > 0
-        ]
-        resolved_round = (max(valid_rounds) + 1) if valid_rounds else 1
+    fallback_gid = int(datetime.now(JST).timestamp() * 1000) % 1000000000
+    game_id = fallback_gid
+    resolved_round = _safe_int(round_no)
 
-    ws.append_row([game_id, sid_target, resolved_round])
-    return game_id, resolved_round
+    try:
+        rows = ws.get_all_values()
+        game_id = _next_id_from_rows(rows, 0)
+        if resolved_round is None or resolved_round <= 0:
+            existing_rounds = [
+                _safe_int(r[2])
+                for r in rows[1:]
+                if len(r) >= 3 and _safe_int(r[1]) == _safe_int(sid_target)
+            ]
+            valid_rounds = [
+                rn for rn in existing_rounds if rn is not None and rn > 0
+            ]
+            resolved_round = (max(valid_rounds) + 1) if valid_rounds else 1
+    except Exception:
+        if resolved_round is None or resolved_round <= 0:
+            resolved_round = 1
+
+    ws.append_row([_sanitize_cell(game_id), _sanitize_cell(sid_target), int(resolved_round)])
+    return game_id, int(resolved_round)
 
 
 def save_game_results_batch(game_id, results, book_target: str | None = None):
@@ -480,8 +485,12 @@ def save_win(
     ev_ws = book.worksheet("win_events")
     yk_ws = book.worksheet("win_yaku")
 
-    ev_rows = ev_ws.get_all_values()
-    win_id = _next_id_from_rows(ev_rows, 0)
+    win_id = int(datetime.now(JST).timestamp() * 1000) % 1000000000
+    try:
+        ev_rows = ev_ws.get_all_values()
+        win_id = _next_id_from_rows(ev_rows, 0)
+    except Exception:
+        pass
 
     loser_value = loser if (win_type == "ロン" and loser) else ""
     sid_value = session_id if session_id is not None else ""

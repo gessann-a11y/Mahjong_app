@@ -30,10 +30,6 @@ LOW_FREQ_YAKU_ORDER = [
 
 
 def _extract_row_han(row: pd.Series, hand_type: str) -> int | None:
-    """
-    yaku_df の1行から対象手牌状態（門前/鳴き）の翻数を取得する。
-    取得できない場合は None を返す。
-    """
     candidates = (
         ["鳴き", "食い下がり", "翻", "翻数", "門前"]
         if hand_type == "鳴き"
@@ -48,9 +44,6 @@ def _extract_row_han(row: pd.Series, hand_type: str) -> int | None:
 
 
 def _normalize_yaku_display_name(raw_name: str, existing_names: set[str]) -> str:
-    """
-    「平和」は「ピンフ」と同一扱いとし、マスタに「ピンフ」があれば「ピンフ」へ統一する。
-    """
     clean = str(raw_name).strip()
     if clean == "平和" and "ピンフ" in existing_names:
         return "ピンフ"
@@ -58,33 +51,23 @@ def _normalize_yaku_display_name(raw_name: str, existing_names: set[str]) -> str
 
 
 def _format_ai_comment_text(raw_text: str) -> str:
-    """
-    AIからの出力に含まれるエスケープ改行（\\n）やHTMLタグを整形し、
-    Streamlit上で改行・段落が読みやすく表示される文字列へ変換する。
-    """
     if raw_text is None:
         return ""
     text = str(raw_text)
 
-    # リテラルの \r\n / \n / \t を実際の改行・スペースへ変換
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = text.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", " ")
 
-    # <br> 系タグを改行へ変換
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
-    # ブロック系終了タグの後ろに改行を確保
     text = re.sub(
         r"</(?:p|div|li|ul|ol|h[1-6]|tr|blockquote|section|article)>",
         "\n",
         text,
         flags=re.IGNORECASE,
     )
-    # 箇条書きタグ <li> を Markdown の箇条書きへ変換
     text = re.sub(r"<li[^>]*>", "- ", text, flags=re.IGNORECASE)
-    # 残った HTML タグを除去
     text = re.sub(r"<[^>]+>", "", text)
 
-    # 3つ以上続く改行を最大2つ（1空行）に整える
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
 
@@ -95,9 +78,6 @@ def _invoke_ai_analyzer(
     extra_context: dict,
     scope_label: str,
 ) -> str:
-    """
-    ai_analyzer.analyze_play_style_with_ai のシグネチャ差を吸収して呼び出す。
-    """
     sig = inspect.signature(analyze_fn)
     params = sig.parameters
     has_var_kw = any(
@@ -141,18 +121,31 @@ def _invoke_ai_analyzer(
     return _format_ai_comment_text(analyze_fn(summary_rows))
 
 
+def _render_latest_data_sync_bar(ctx: dict, key_suffix: str):
+    force_refresh_fn = ctx.get("force_refresh_all_data")
+    set_flash = ctx.get("set_flash")
+    if callable(force_refresh_fn):
+        col_note, col_btn = st.columns([2.4, 1.3])
+        with col_note:
+            st.caption("複数人で入力中は最新データを反映すると安心です")
+        with col_btn:
+            if st.button(
+                "最新データ更新",
+                width="stretch",
+                key=f"sync_latest_{key_suffix}",
+            ):
+                force_refresh_fn(ctx["active_book"])
+                if callable(set_flash):
+                    set_flash("info", "最新データを読み込みました")
+                st.rerun()
+
+
 def _build_session_standings_and_matrix(
     all_data: dict,
     session_id: int,
     registered_players: list[str],
     session_players: list[str],
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """
-    指定対局日（session_id）の：
-    1) 総合順位表（総合順位・プレイヤー・合計pt・半荘数・平均順位・1着/4着）
-    2) 半荘ごとのpt＋合計表（各回戦のptと合計行）
-    を作成する。複数卓で途中で4人の組み合わせが変わった場合も全半荘を集計する。
-    """
     target_sid = str(session_id).strip()
 
     game_order_list: list[tuple[str, str]] = []
@@ -316,6 +309,7 @@ def render_today_results_page(ctx: dict):
     analyze_play_style_with_ai = ctx.get("analyze_play_style_with_ai")
 
     st.subheader("本日の結果")
+    _render_latest_data_sync_bar(ctx, "today_results")
 
     if not sessions:
         st.info(
@@ -342,12 +336,16 @@ def render_today_results_page(ctx: dict):
     registered_players = parse_players(all_data)
     session_players = parse_session_players(all_data, session_id)
 
-    standings_df, matrix_df = _build_session_standings_and_matrix(
-        all_data=all_data,
-        session_id=session_id,
-        registered_players=registered_players,
-        session_players=session_players,
-    )
+    try:
+        standings_df, matrix_df = _build_session_standings_and_matrix(
+            all_data=all_data,
+            session_id=session_id,
+            registered_players=registered_players,
+            session_players=session_players,
+        )
+    except Exception as e:
+        st.caption(f"集計表示をスキップしました（スプレッドシート記録には影響しません: {e}）")
+        return
 
     if standings_df.empty or len(matrix_df) <= 1:
         st.caption("この対局日の半荘結果はまだありません。")
@@ -433,7 +431,10 @@ def render_player_page(ctx: dict):
                 st.error("プレイヤー名を入力してください")
             else:
                 add_player(name_clean, book_target=active_book)
-                clear_all_caches()
+                try:
+                    clear_all_caches()
+                except Exception:
+                    pass
                 set_flash("success", f"「{name_clean}」を追加しました")
                 st.rerun()
 
@@ -467,14 +468,19 @@ def render_session_page(ctx: dict):
 
     if st.button("今日の対局日を作成 / 更新", width="stretch"):
         create_session(today_str, book_target=active_book)
-        clear_all_caches()
-        refreshed_data = load_all_data_with_fallback(active_book)
-        refreshed_sessions = parse_sessions(refreshed_data)
-        today_labels = [
-            f"{d} (ID:{sid})" for sid, d in refreshed_sessions if d == today_str
-        ]
-        if today_labels:
-            st.session_state["pending_session_select"] = today_labels[0]
+        try:
+            clear_all_caches()
+            refreshed_data = load_all_data_with_fallback(active_book)
+            refreshed_sessions = parse_sessions(refreshed_data)
+            today_labels = [
+                f"{d} (ID:{sid})"
+                for sid, d in refreshed_sessions
+                if d == today_str
+            ]
+            if today_labels:
+                st.session_state["pending_session_select"] = today_labels[0]
+        except Exception:
+            pass
         set_flash("success", f"{today_str} の対局日を用意しました")
         st.rerun()
 
@@ -524,7 +530,10 @@ def render_session_page(ctx: dict):
                 add_session_players(session_id, members, book_target=active_book)
                 st.session_state.pop(f"table_players_{session_id}", None)
                 st.session_state.pop(f"applied_table_{session_id}", None)
-                clear_all_caches()
+                try:
+                    clear_all_caches()
+                except Exception:
+                    pass
                 set_flash("success", "参加者を保存しました")
                 st.rerun()
     else:
@@ -542,6 +551,9 @@ def render_game_page(ctx: dict):
     tobi_penalty = ctx["tobi_penalty"]
     create_session = ctx["create_session"]
     create_game = ctx["create_game"]
+    create_game_safe = ctx.get("create_game_safe")
+    run_with_retry = ctx.get("run_with_retry")
+    enqueue_failed_write = ctx.get("enqueue_failed_write")
     calc_points = ctx["calc_points"]
     save_game_results_batch = ctx["save_game_results_batch"]
     delete_game = ctx["delete_game"]
@@ -553,6 +565,8 @@ def render_game_page(ctx: dict):
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
 
+    _render_latest_data_sync_bar(ctx, "game_page")
+
     if not sessions:
         st.warning("先に対局日を作成してください")
         if st.button(
@@ -561,7 +575,10 @@ def render_game_page(ctx: dict):
             width="stretch",
         ):
             create_session(today_str, book_target=active_book)
-            clear_all_caches()
+            try:
+                clear_all_caches()
+            except Exception:
+                pass
             set_flash("success", f"{today_str} の対局日を作成しました")
             st.rerun()
         st.stop()
@@ -593,6 +610,7 @@ def render_game_page(ctx: dict):
     table_key = f"table_players_{session_id}"
     last_applied_key = f"applied_table_{session_id}"
     reset_scores_flag_key = f"reset_scores_{session_id}"
+    saving_game_key = f"saving_game_{session_id}"
 
     if len(pool) == 4:
         st.session_state[table_key] = list(pool)
@@ -793,65 +811,132 @@ def render_game_page(ctx: dict):
             )
             st.dataframe(prev_df, hide_index=True, width="stretch")
 
-    if st.button("半荘を保存", type="primary", width="stretch"):
+    if st.button(
+        "半荘を保存",
+        type="primary",
+        width="stretch",
+        disabled=bool(st.session_state.get(saving_game_key, False)),
+    ):
         total = sum(scores.values())
         if total != 100000:
             st.error(f"合計点数が {total:,} 点です（100,000点にしてください）")
         else:
-            game_id, round_no = create_game(session_id, book_target=active_book)
+            st.session_state[saving_game_key] = True
             results = calc_points(
                 scores,
                 rank_order,
                 attacker,
                 tobi_awarded_count=tobi_awarded_count,
             )
-            save_game_results_batch(game_id, results, book_target=active_book)
+            wrote_ok = False
+            round_label_num = ""
+            try:
+                if callable(create_game_safe):
+                    game_id, round_no = create_game_safe(
+                        session_id, book_target=active_book
+                    )
+                elif callable(run_with_retry):
+                    game_id, round_no = run_with_retry(
+                        create_game, session_id, book_target=active_book
+                    )
+                else:
+                    game_id, round_no = create_game(
+                        session_id, book_target=active_book
+                    )
+
+                round_label_num = str(round_no)
+
+                if callable(run_with_retry):
+                    run_with_retry(
+                        save_game_results_batch,
+                        game_id,
+                        results,
+                        book_target=active_book,
+                    )
+                else:
+                    save_game_results_batch(
+                        game_id, results, book_target=active_book
+                    )
+                wrote_ok = True
+            except Exception as e:
+                if callable(enqueue_failed_write):
+                    enqueue_failed_write(
+                        {
+                            "kind": "game",
+                            "book_target": active_book,
+                            "session_id": session_id,
+                            "results": results,
+                        }
+                    )
+                st.session_state[saving_game_key] = False
+                st.error(
+                    f"スプレッドシートへの保存に失敗したため「未送信控え」に保存しました。再送ボタンを押してください。（詳細: {e}）"
+                )
+                st.stop()
+
+            st.session_state[saving_game_key] = False
             st.session_state[reset_scores_flag_key] = True
-            clear_all_caches()
-            set_flash("success", f"{round_no}回戦を保存しました")
-            st.rerun()
+            if wrote_ok:
+                try:
+                    clear_all_caches()
+                except Exception:
+                    pass
+                set_flash(
+                    "success",
+                    f"{round_label_num}回戦をスプレッドシートに記録しました！",
+                )
+                st.rerun()
 
     st.divider()
     st.subheader("成績表")
 
-    rows = parse_session_results(all_data, session_id)
-    if rows:
-        df = pd.DataFrame(rows, columns=["回戦", "プレイヤー", "pt"])
-        table = df.pivot(
-            index="回戦", columns="プレイヤー", values="pt"
-        ).fillna(0)
-        table = table.astype(int)
-        table.loc["合計"] = table.sum()
-        st.dataframe(table, width="stretch")
-    else:
-        st.caption("まだ半荘結果がありません。")
+    try:
+        rows = parse_session_results(all_data, session_id)
+        if rows:
+            df = pd.DataFrame(rows, columns=["回戦", "プレイヤー", "pt"])
+            table = df.pivot(
+                index="回戦", columns="プレイヤー", values="pt"
+            ).fillna(0)
+            table = table.astype(int)
+            table.loc["合計"] = table.sum()
+            st.dataframe(table, width="stretch")
+        else:
+            st.caption("まだ半荘結果がありません。")
 
-    st.subheader("この対局日のトータル")
-    totals = parse_daily_total(all_data, session_id)
-    if totals:
-        cols = st.columns(len(totals))
-        for col, (player, pt) in zip(cols, totals):
-            col.metric(player, f"{pt:+.0f}pt")
+        st.subheader("この対局日のトータル")
+        totals = parse_daily_total(all_data, session_id)
+        if totals:
+            cols = st.columns(len(totals))
+            for col, (player, pt) in zip(cols, totals):
+                col.metric(player, f"{pt:+.0f}pt")
+    except Exception as e:
+        st.caption(f"成績表の表示をスキップしました（スプレッドシート記録には影響しません: {e}）")
 
     st.divider()
     st.subheader("半荘削除")
-    games = parse_games(all_data, session_id)
-    if games:
-        game_dict = {f"{round_no}回戦": gid for gid, round_no in games}
-        target = st.selectbox(
-            "削除する半荘",
-            list(game_dict.keys()),
-            key=f"del_game_select_{session_id}",
-        )
-        confirm_del = st.checkbox(
-            "削除内容を確認しました", key="confirm_delete_game"
-        )
-        if st.button("削除実行", disabled=not confirm_del):
-            delete_game(game_dict[target], book_target=active_book)
-            clear_all_caches()
-            st.session_state.pop("confirm_delete_game", None)
-            set_flash("info", f"{target} を削除しました")
-            st.rerun()
+    try:
+        games = parse_games(all_data, session_id)
+        if games:
+            game_dict = {f"{round_no}回戦": gid for gid, round_no in games}
+            target = st.selectbox(
+                "削除する半荘",
+                list(game_dict.keys()),
+                key=f"del_game_select_{session_id}",
+            )
+            confirm_del = st.checkbox(
+                "削除内容を確認しました", key="confirm_delete_game"
+            )
+            if st.button("削除実行", disabled=not confirm_del):
+                delete_game(game_dict[target], book_target=active_book)
+                try:
+                    clear_all_caches()
+                except Exception:
+                    pass
+                st.session_state.pop("confirm_delete_game", None)
+                set_flash("info", f"{target} を削除しました")
+                st.rerun()
+    except Exception as e:
+        st.caption(f"削除メニューの表示をスキップしました: {e}")
 
 
 def render_win_page(ctx: dict):
@@ -872,7 +957,6 @@ def render_win_page(ctx: dict):
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
 
-    # スマホでも columns が縦積みにならず横並びを維持するためのCSS＋最下部固定ボタン
     st.markdown(
         """
         <style>
@@ -883,7 +967,6 @@ def render_win_page(ctx: dict):
             padding-right: 0.55rem !important;
             max-width: 100% !important;
         }
-        /* スマホ幅でも横並びを維持 */
         div[data-testid="stHorizontalBlock"] {
             display: flex !important;
             flex-direction: row !important;
@@ -934,7 +1017,6 @@ def render_win_page(ctx: dict):
             margin-bottom: 0.2rem !important;
             font-size: 0.98rem !important;
         }
-        /* 「和了登録へ進む」直前のマーカーに続くボタンを画面最下部に固定 */
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) + div[data-testid="stElementContainer"] {
             position: fixed !important;
             left: 0 !important;
@@ -953,6 +1035,7 @@ def render_win_page(ctx: dict):
     )
 
     st.subheader("和了登録")
+    _render_latest_data_sync_bar(ctx, "win_page")
 
     all_players = parse_players(all_data)
     if not all_players:
@@ -981,7 +1064,6 @@ def render_win_page(ctx: dict):
         if session_id is not None:
             session_players = parse_session_players(all_data, session_id)
 
-    # その日の参加者（未設定や通算扱いの場合は全プレイヤー）をメインの選択肢にする
     primary_players = (
         session_players
         if (session_id is not None and session_players)
@@ -1031,7 +1113,6 @@ def render_win_page(ctx: dict):
                 st.rerun()
 
     else:
-        # 和了者をツモ/ロン・門前/鳴きと同じく最初から並べて選択
         picked_primary = st.segmented_control(
             "和了者（当日の参加者）",
             primary_players,
@@ -1041,7 +1122,6 @@ def render_win_page(ctx: dict):
         if not picked_primary:
             picked_primary = primary_players[0]
 
-        # 例外対応：その他の人もリスト選択で選べるようにする
         exception_candidates = (
             other_players_pool
             if other_players_pool
@@ -1114,7 +1194,6 @@ def render_win_page(ctx: dict):
         selected: dict[str, int] = {}
         count_quick_options = ["0", "1", "2", "3", "4〜"]
 
-        # ドラ（0/1/2/3 はワンタップ選択、4以降は手入力）
         st.markdown("**ドラ**")
         d_cols = st.columns(3)
         for col, d_name in zip(d_cols, dora_yaku):
@@ -1150,10 +1229,6 @@ def render_win_page(ctx: dict):
                 if d_cnt > 0:
                     selected[d_name] = d_cnt
 
-        # 「よく使う役・1翻・2翻＋ホンイツ・チンイツ」を1か所に集約
-        # 1) リーチ類を最優先で先頭行付近に配置
-        # 2) よく使う役・ホンイツ/チンイツ・1翻/2翻を配置
-        # 3) 出現頻度が低めの役（槍槓・嶺上開花・小三元・三槓子・三色同刻）は一覧の下側に配置
         all_yaku_names = (
             set(yaku_df["役名"].dropna().astype(str).str.strip().tolist())
             if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns
@@ -1294,7 +1369,6 @@ def render_win_page(ctx: dict):
                         else:
                             selected[name] = 1
 
-        # 残りのカテゴリ別役（白・發・中と集約済み役を除外して3列配置）
         if yaku_df is not None and not yaku_df.empty and "カテゴリ" in yaku_df.columns:
             st.markdown("**その他の役（3翻〜・役満など）**")
             categories = list(yaku_df["カテゴリ"].dropna().unique())
@@ -1352,7 +1426,6 @@ def render_win_page(ctx: dict):
 
         st.divider()
 
-        # 符・翻数をコンパクトに配置
         fu_choice = st.segmented_control(
             "符",
             fu_presets,
@@ -1416,7 +1489,6 @@ def render_win_page(ctx: dict):
                 f"選択中：{player} / {hand_type} / {detail_text} / {fu_val}符{han_val}翻 — {yaku_summary}"
             )
 
-        # 直後のボタンを画面最下部に固定するためのアンカー
         st.markdown(
             '<div id="sticky-win-submit-anchor"></div>',
             unsafe_allow_html=True,
@@ -1447,58 +1519,64 @@ def render_win_page(ctx: dict):
     st.divider()
     st.subheader("直近の和了履歴（取り消し可）")
 
-    f_col1, f_col2 = st.columns(2)
-    with f_col1:
-        hist_player = st.selectbox(
-            "履歴絞り込み（プレイヤー）",
-            ["全員"] + all_players,
-            key="win_hist_player",
-        )
-    with f_col2:
-        hist_type = st.selectbox(
-            "履歴絞り込み（和了方法）",
-            ["すべて", "ツモ", "ロン"],
-            key="win_hist_type",
-        )
-
-    recent_wins = parse_recent_wins(
-        all_data,
-        limit=15,
-        session_id=session_id,
-        player=hist_player,
-        win_type=hist_type,
-    )
-    if recent_wins:
-        for w in recent_wins:
-            y_text = "、".join(
-                f"{yn}×{yc}" if yn in special_yaku else yn
-                for yn, yc in w["yaku_list"]
+    try:
+        f_col1, f_col2 = st.columns(2)
+        with f_col1:
+            hist_player = st.selectbox(
+                "履歴絞り込み（プレイヤー）",
+                ["全員"] + all_players,
+                key="win_hist_player",
             )
-            method_text = (
-                "ツモ"
-                if w["win_type"] == "ツモ"
-                else f"ロン（放銃：{w['loser']}）"
-            )
-            fu_han_parts = []
-            if w.get("fu") is not None:
-                fu_han_parts.append(f"{w['fu']}符")
-            if w.get("han") is not None:
-                fu_han_parts.append(f"{w['han']}翻")
-            fu_han_str = (
-                f"（{' / '.join(fu_han_parts)}）" if fu_han_parts else ""
+        with f_col2:
+            hist_type = st.selectbox(
+                "履歴絞り込み（和了方法）",
+                ["すべて", "ツモ", "ロン"],
+                key="win_hist_type",
             )
 
-            c1, c2 = st.columns([4, 1])
-            with c1:
-                st.write(
-                    f"**{w['player']}**（{w['hand_type']}・{method_text}）{fu_han_str} — {y_text}"
+        recent_wins = parse_recent_wins(
+            all_data,
+            limit=15,
+            session_id=session_id,
+            player=hist_player,
+            win_type=hist_type,
+        )
+        if recent_wins:
+            for w in recent_wins:
+                y_text = "、".join(
+                    f"{yn}×{yc}" if yn in special_yaku else yn
+                    for yn, yc in w["yaku_list"]
                 )
-                st.caption(w["timestamp"])
-            with c2:
-                if st.button("取消", key=f"del_win_{w['win_id']}"):
-                    delete_win(w["win_id"], book_target=active_book)
-                    clear_all_caches()
-                    set_flash("info", f"{w['player']} の和了を取り消しました")
-                    st.rerun()
-    else:
-        st.caption("該当する和了履歴はありません。")
+                method_text = (
+                    "ツモ"
+                    if w["win_type"] == "ツモ"
+                    else f"ロン（放銃：{w['loser']}）"
+                )
+                fu_han_parts = []
+                if w.get("fu") is not None:
+                    fu_han_parts.append(f"{w['fu']}符")
+                if w.get("han") is not None:
+                    fu_han_parts.append(f"{w['han']}翻")
+                fu_han_str = (
+                    f"（{' / '.join(fu_han_parts)}）" if fu_han_parts else ""
+                )
+
+                c1, c2 = st.columns([4, 1])
+                with c1:
+                    st.write(
+                        f"**{w['player']}**（{w['hand_type']}・{method_text}）{fu_han_str} — {y_text}"
+                    )
+                    st.caption(w["timestamp"])
+                with c2:
+                    if st.button("取消", key=f"del_win_{w['win_id']}"):
+                        delete_win(w["win_id"], book_target=active_book)
+                        try:
+                            clear_all_caches()
+                        except Exception:
+                            pass
+                        set_flash("info", f"{w['player']} の和了を取り消しました")
+                        st.rerun()
+        else:
+            st.caption("該当する和了履歴はありません。")
+    except Exception as e:
+        st.caption(f"履歴表示をスキップしました（スプレッドシート記録には影響しません: {e}）")

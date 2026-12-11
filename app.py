@@ -60,7 +60,6 @@ from ui_pages import (
 
 JST = ZoneInfo("Asia/Tokyo")
 
-# db_gsheet.py / analytics.py と統一したシート定義
 SHEET_HEADERS = {
     "players": ["player_name"],
     "sessions": ["session_id", "date"],
@@ -96,6 +95,9 @@ if "active_spreadsheet" not in st.session_state:
 
 if "last_good_all_data" not in st.session_state:
     st.session_state.last_good_all_data = {}
+
+if "pending_write_queue" not in st.session_state:
+    st.session_state.pending_write_queue = []
 
 active_book = st.session_state.active_spreadsheet
 
@@ -160,44 +162,22 @@ def _fetch_all_data_cached(book_target: str):
 
 def load_all_data_with_fallback(book_target: str) -> dict:
     """
-    通常はキャッシュ経由で取得し、429等のAPIエラー時は直前の正常データへフォールバックする。
+    通常はキャッシュ経由で取得し、429等のAPIエラーやシート不足時は
+    直前の正常データまたは空シート構造へフォールバックする。
     """
+    empty_structure = {name: [] for name in SHEET_HEADERS.keys()}
     cache_store = st.session_state.setdefault("last_good_all_data", {})
     try:
         data = _fetch_all_data_cached(book_target)
-        cache_store[book_target] = data
-        return data
-    except gspread.exceptions.APIError as e:
-        err_text = str(e)
-        fallback_data = cache_store.get(book_target)
-        if "429" in err_text or "Quota exceeded" in err_text:
-            if fallback_data is not None:
-                st.warning(
-                    "Google Sheets の読み取り回数制限（429）に達したため、直前のキャッシュデータを表示しています。1〜2分ほど時間を置いてから最新データを再取得してください。"
-                )
-                return fallback_data
-            st.error(
-                "Google Sheets の読み取り回数制限（429）に達しました。1〜2分ほど待ってから画面を更新してください。"
-            )
-            st.stop()
-        if fallback_data is not None:
-            st.warning(
-                "Google Sheets との通信で一時的なエラーが発生したため、直前のキャッシュデータを表示しています。"
-            )
-            return fallback_data
-        st.error(
-            "Google Sheets への接続に失敗しました。共有権限やシート名を確認してください。"
-        )
-        st.stop()
-    except Exception as e:
+        if isinstance(data, dict):
+            cache_store[book_target] = data
+            return data
+        return cache_store.get(book_target) or empty_structure
+    except Exception:
         fallback_data = cache_store.get(book_target)
         if fallback_data is not None:
-            st.warning(
-                f"データ取得中に問題が発生したため、直前のキャッシュデータを表示しています。（詳細: {e}）"
-            )
             return fallback_data
-        st.error(f"データの読み込みに失敗しました。\n詳細: {e}")
-        st.stop()
+        return empty_structure
 
 
 def clear_all_caches():
@@ -211,28 +191,15 @@ def force_refresh_all_data(book_target: str) -> dict:
 
 
 def run_with_retry(
-    fn, *args, max_retries: int = 3, base_delay: float = 0.8, **kwargs
+    fn, *args, max_retries: int = 4, base_delay: float = 0.7, **kwargs
 ):
     """
-    複数同時入力時の Google Sheets 一時エラー / 429 に対して短いリトライを行う。
+    複数同時入力時の Google Sheets 一時エラー / 429 に対してリトライを行う。
     """
     last_err = None
     for attempt in range(max_retries):
         try:
             return fn(*args, **kwargs)
-        except gspread.exceptions.APIError as e:
-            last_err = e
-            err_msg = str(e)
-            is_retriable = (
-                "429" in err_msg
-                or "500" in err_msg
-                or "502" in err_msg
-                or "503" in err_msg
-                or "Quota exceeded" in err_msg
-            )
-            if not is_retriable or attempt == max_retries - 1:
-                raise
-            time.sleep(base_delay * (attempt + 1))
         except Exception as e:
             last_err = e
             if attempt == max_retries - 1:
@@ -242,18 +209,76 @@ def run_with_retry(
         raise last_err
 
 
+def enqueue_failed_write(item: dict):
+    """書き込み失敗時のデータをセッション内に退避して後から再送できるようにする。"""
+    queue = st.session_state.setdefault("pending_write_queue", [])
+    item_with_ts = dict(item)
+    item_with_ts.setdefault("saved_at", datetime.now(JST).strftime("%H:%M:%S"))
+    queue.append(item_with_ts)
+
+
+def retry_queued_writes() -> tuple[int, int]:
+    """退避されている未送信データを順番に再送する。戻り値: (成功数, 残件数)"""
+    queue = st.session_state.get("pending_write_queue", [])
+    if not queue:
+        return 0, 0
+
+    succeeded = 0
+    remaining: list[dict] = []
+
+    for entry in queue:
+        kind = entry.get("kind")
+        book = entry.get("book_target") or active_book
+        try:
+            if kind == "game":
+                sid = entry["session_id"]
+                results = entry["results"]
+                gid, _ = create_game_safe(sid, book_target=book)
+                run_with_retry(
+                    save_game_results_batch, gid, results, book_target=book
+                )
+                succeeded += 1
+            elif kind == "win":
+                run_with_retry(
+                    save_win,
+                    entry["player"],
+                    entry["selected"],
+                    win_type=entry["win_type"],
+                    loser=entry["loser"],
+                    session_id=entry["session_id"],
+                    hand_type=entry["hand_type"],
+                    fu=entry.get("fu"),
+                    han=entry.get("han"),
+                    book_target=book,
+                )
+                succeeded += 1
+            else:
+                remaining.append(entry)
+        except Exception:
+            remaining.append(entry)
+
+    st.session_state["pending_write_queue"] = remaining
+    if succeeded > 0:
+        clear_all_caches()
+    return succeeded, len(remaining)
+
+
 def create_game_safe(session_id: int, book_target: str) -> tuple[str, int]:
     """
     同時入力時に回戦番号が被りにくくするため、保存直前に最新データを取得して
-    現在の最大 round_no + 1 を算出し、可能なら round_no 指定で作成する。
+    現在の最大 round_no + 1 を算出する。取得に失敗しても書き込み自体は進める。
     """
-    latest_data = force_refresh_all_data(book_target)
-    existing_games = parse_games(latest_data, session_id)
-    max_round = max((r for _, r in existing_games), default=0)
-    next_round = int(max_round) + 1
+    next_round: int | None = None
+    try:
+        latest_data = force_refresh_all_data(book_target)
+        existing_games = parse_games(latest_data, session_id)
+        max_round = max((r for _, r in existing_games), default=0)
+        next_round = int(max_round) + 1
+    except Exception:
+        next_round = None
 
     sig = inspect.signature(create_game)
-    if "round_no" in sig.parameters:
+    if "round_no" in sig.parameters and next_round is not None:
         return run_with_retry(
             create_game,
             session_id,
@@ -286,16 +311,56 @@ def show_flash():
         st.session_state.flash = None
 
 
+def _render_pending_write_queue_banner():
+    queue = st.session_state.get("pending_write_queue", [])
+    if not queue:
+        return
+    with st.container(border=True):
+        st.warning(
+            f"通信エラー等で未送信の記録が {len(queue)} 件あります。スプレッドシートへ再送できます。"
+        )
+        for idx, item in enumerate(queue, start=1):
+            if item.get("kind") == "game":
+                pts_txt = ", ".join(
+                    f"{r['player']}:{int(r['point']):+d}"
+                    for r in item.get("results", [])
+                )
+                st.caption(
+                    f"{idx}. [{item.get('saved_at', '')}] 半荘控え（対局ID:{item.get('session_id')} / {pts_txt}）"
+                )
+            elif item.get("kind") == "win":
+                st.caption(
+                    f"{idx}. [{item.get('saved_at', '')}] 和了控え（{item.get('player')} / {item.get('win_type')}）"
+                )
+        c_retry, c_clear = st.columns([2, 1])
+        with c_retry:
+            if st.button(
+                "未送信データを今すぐ再送", type="primary", width="stretch"
+            ):
+                ok_cnt, rem_cnt = retry_queued_writes()
+                if rem_cnt == 0:
+                    set_flash(
+                        "success",
+                        f"未送信データ {ok_cnt} 件をスプレッドシートに記録しました！",
+                    )
+                else:
+                    set_flash(
+                        "warning",
+                        f"{ok_cnt} 件送信完了、残り {rem_cnt} 件は再試行が必要です。",
+                    )
+                st.rerun()
+        with c_clear:
+            if st.button("控えを破棄", width="stretch"):
+                st.session_state["pending_write_queue"] = []
+                set_flash("info", "未送信の控えを破棄しました")
+                st.rerun()
+
+
 def calc_auto_han_from_master(
     yaku_df: pd.DataFrame,
     selected: dict[str, int],
     hand_type: str = "門前",
 ) -> int:
-    """
-    役名 / 門前 / 鳴き 列を持つ yaku_df から翻数を自動計算する。
-    カテゴリが「役満」の役は13翻として扱う。
-    役牌・ドラ・赤ドラ・裏ドラは枚数（cnt）に応じて加算する。
-    """
     if not selected:
         return 0
 
@@ -371,9 +436,6 @@ def _get_gspread_client_from_secrets():
 def clear_sheets_except_header(
     book_target: str, target_sheets: list[str] | None = None
 ) -> list[str]:
-    """
-    指定スプレッドシートの各シートについて、1行目（ヘッダー）を残して2行目以降をクリアする。
-    """
     import db_gsheet as db_mod
 
     existing_fn = getattr(db_mod, "clear_sheets_except_header", None)
@@ -410,10 +472,6 @@ def clear_sheets_except_header(
 # 直近調子・連勝/連敗・ラス回避・月間MVP・高打点抽出ヘルパー
 # ------------------------
 def _build_game_sequence_rows(all_data: dict) -> list[dict]:
-    """
-    games / sessions / game_results から半荘単位の成績行を時系列順に並べる。
-    game_results の列順: [game_id, player, score, rank, point]
-    """
     sessions_map: dict[str, str] = {}
     for row in all_data.get("sessions", [])[1:]:
         if len(row) >= 2:
@@ -472,9 +530,6 @@ def _build_game_sequence_rows(all_data: dict) -> list[dict]:
 def compute_form_streaks_and_mvp(
     all_data: dict, players: list[str], recent_n: int = 5
 ) -> dict:
-    """
-    直近N半荘pt・現在/最大の連勝・連敗ストリーク・ラス回避率・月間MVPを計算する。
-    """
     seq_rows = _build_game_sequence_rows(all_data)
     per_player_rows: dict[str, list[dict]] = {p: [] for p in players}
     for r in seq_rows:
@@ -587,10 +642,6 @@ def compute_form_streaks_and_mvp(
 def extract_high_score_wins(
     all_data: dict, min_han: int = 5
 ) -> list[dict]:
-    """
-    win_events から翻数が min_han 以上（満貫以上・役満など）の和了を抽出する。
-    win_events の列順: [win_id, player, timestamp, win_type, loser, session_id, hand_type, fu, han]
-    """
     session_date_map: dict[str, str] = {}
     for row in all_data.get("sessions", [])[1:]:
         if len(row) >= 2:
@@ -659,11 +710,6 @@ def extract_high_score_wins(
 def build_session_review_payload(
     all_data: dict, players: list[str], session_id: str, scope_label: str
 ) -> tuple[list[dict], dict]:
-    """
-    指定した対局日（session_id）のプレイヤー別成績と和了・放銃・高打点詳細をまとめる。
-    game_results の列順: [game_id, player, score, rank, point]
-    win_events の列順: [win_id, player, timestamp, win_type, loser, session_id, hand_type, fu, han]
-    """
     target_sid = str(session_id).strip()
     game_ids_in_session = {
         str(row[0]).strip()
@@ -784,10 +830,33 @@ if (
             han=pending.get("han"),
             book_target=active_book,
         )
-        clear_all_caches()
         reset_win_form_state()
         st.session_state.pending_win = None
-        set_flash("success", "和了を登録しました！")
+        try:
+            clear_all_caches()
+        except Exception:
+            pass
+        set_flash("success", "和了をスプレッドシートに記録しました！")
+    except Exception as e:
+        enqueue_failed_write(
+            {
+                "kind": "win",
+                "book_target": active_book,
+                "player": pending["player"],
+                "selected": dict(pending["selected"]),
+                "win_type": pending["win_type"],
+                "loser": pending["loser"],
+                "session_id": pending["session_id"],
+                "hand_type": pending["hand_type"],
+                "fu": pending.get("fu"),
+                "han": pending.get("han"),
+            }
+        )
+        st.session_state.pending_win = None
+        set_flash(
+            "error",
+            f"スプレッドシートへの和了記録に失敗したため「未送信控え」に保存しました。再送ボタンを押してください。（詳細: {e}）",
+        )
     finally:
         st.session_state.submitting_win = False
 
@@ -813,6 +882,7 @@ if not page:
     page = MENU_PAGES[0]
 
 show_flash()
+_render_pending_write_queue_banner()
 
 ctx = {
     "active_book": active_book,
@@ -833,6 +903,7 @@ ctx = {
     "force_refresh_all_data": force_refresh_all_data,
     "run_with_retry": run_with_retry,
     "create_game_safe": create_game_safe,
+    "enqueue_failed_write": enqueue_failed_write,
     "set_flash": set_flash,
     "load_all_data_with_fallback": load_all_data_with_fallback,
     "calc_auto_han_from_master": calc_auto_han_from_master,
