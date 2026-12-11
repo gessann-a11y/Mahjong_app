@@ -969,7 +969,7 @@ def render_win_page(ctx: dict):
         <style>
         .block-container {
             padding-top: 0.75rem !important;
-            padding-bottom: 7.5rem !important;
+            padding-bottom: 8.5rem !important;
             padding-left: 0.55rem !important;
             padding-right: 0.55rem !important;
             max-width: 100% !important;
@@ -1024,34 +1024,33 @@ def render_win_page(ctx: dict):
             margin-bottom: 0.2rem !important;
             font-size: 0.98rem !important;
         }
-        /* 「和了を保存」直前のマーカー以降（2行折り返し小文字サマリー＋保存ボタン）を最下部にまとめて固定 */
-        div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor),
-        div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) ~ div[data-testid="stElementContainer"] {
+        /* サマリーバー（2行目）と「和了を保存」ボタンが重ならないよう十分な縦間隔を確保 */
+        div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) {
             position: fixed !important;
             left: 0 !important;
             right: 0 !important;
+            bottom: 4.35rem !important;
             z-index: 999 !important;
-            background: rgba(255, 255, 255, 0.97) !important;
+            background: rgba(255, 255, 255, 0.98) !important;
             backdrop-filter: blur(6px);
-            padding-left: 0.75rem !important;
-            padding-right: 0.75rem !important;
-        }
-        div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) {
-            bottom: 3.25rem !important;
-            padding-top: 0.3rem !important;
-            padding-bottom: 0.2rem !important;
-            border-top: 1px solid rgba(49, 51, 63, 0.16);
-            box-shadow: 0 -4px 14px rgba(0, 0, 0, 0.08);
+            padding: 0.32rem 0.75rem 0.25rem 0.75rem !important;
+            border-top: 1px solid rgba(49, 51, 63, 0.18);
+            box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.06);
         }
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) + div[data-testid="stElementContainer"] {
+            position: fixed !important;
+            left: 0 !important;
+            right: 0 !important;
             bottom: 0 !important;
-            padding-top: 0.2rem !important;
-            padding-bottom: calc(0.45rem + env(safe-area-inset-bottom)) !important;
+            z-index: 999 !important;
+            background: rgba(255, 255, 255, 0.98) !important;
+            backdrop-filter: blur(6px);
+            padding: 0.25rem 0.75rem calc(0.45rem + env(safe-area-inset-bottom)) 0.75rem !important;
         }
         .win-live-mini-bar {
             font-size: 0.70rem !important;
             line-height: 1.22 !important;
-            max-height: calc(0.70rem * 1.22 * 2 + 0.1rem) !important;
+            max-height: calc(0.70rem * 1.22 * 2 + 0.12rem) !important;
             color: #1f2937 !important;
             white-space: normal !important;
             overflow-wrap: anywhere !important;
