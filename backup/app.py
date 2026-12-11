@@ -780,7 +780,7 @@ def build_session_review_payload(
     return summary_rows, extra_context
 
 
-def reset_win_form_state():
+def reset_win_form_state(default_player: str | None = None):
     for k in list(st.session_state.keys()):
         if (
             k.startswith("yaku_chk_")
@@ -798,13 +798,30 @@ def reset_win_form_state():
             st.session_state[k] = "0"
         elif k.startswith("dora_custom_") or k.startswith("yakuhai_custom_"):
             st.session_state[k] = 4
+
+    # 手入力欄（役名・ハン数）
+    st.session_state["win_manual_yaku_name"] = ""
+    st.session_state["win_manual_yaku_han"] = 1
+
+    # 符・和了方法・門前/鳴き・例外セレクトボックス
     st.session_state["win_fu_preset"] = "30"
+    st.session_state["win_type_ctrl"] = "ツモ"
+    st.session_state["hand_type_ctrl"] = "門前"
+    st.session_state["win_player_other_select"] = "— 並んでいる人から選ぶ —"
+    st.session_state["win_loser_other_select"] = "— 並んでいる人から選ぶ —"
     st.session_state["win_han_manual_chk"] = False
+
+    # 和了者（初期プレイヤーに戻す）
+    target_default_player = (
+        default_player or st.session_state.get("last_default_win_player")
+    )
+    if target_default_player:
+        st.session_state["win_player_seg"] = target_default_player
 
 
 # ウィジェット描画前に保留中の状態リセット・確定を処理する（StreamlitWidgetAlreadyInstantiatedError 防止）
 if st.session_state.pop("win_reset_requested", False):
-    reset_win_form_state()
+    reset_win_form_state(st.session_state.get("last_default_win_player"))
 
 if "pending_win" not in st.session_state:
     st.session_state.pending_win = None
@@ -830,7 +847,7 @@ if (
             han=pending.get("han"),
             book_target=active_book,
         )
-        reset_win_form_state()
+        reset_win_form_state(st.session_state.get("last_default_win_player"))
         st.session_state.pending_win = None
         try:
             clear_all_caches()
@@ -956,3 +973,6 @@ elif page == "本日の結果":
     render_today_results_page(ctx)
 elif page == "分析":
     render_analysis_page(ctx)
+
+if ctx.get("default_win_player"):
+    st.session_state["last_default_win_player"] = ctx["default_win_player"]

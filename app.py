@@ -1,5 +1,6 @@
 from datetime import datetime
 import inspect
+import math
 import time
 from zoneinfo import ZoneInfo
 
@@ -55,6 +56,7 @@ from ui_game_admin import (
     render_player_page,
     render_session_page,
 )
+from ui_score_table import render_score_table_page
 from ui_today_results import render_today_results_page
 from ui_win import render_win_page
 
@@ -111,6 +113,7 @@ MENU_PAGES = [
     "和了登録",
     "本日の結果",
     "分析",
+    "点数一覧",
 ]
 
 DORA_YAKU = ["ドラ", "赤ドラ", "裏ドラ"]
@@ -132,7 +135,7 @@ QUICK_YAKU_CANDIDATES = [
 
 
 # ------------------------
-# 日付・キャッシュ・通知・翻数計算ヘルパー
+# 日付・キャッシュ・通知・翻数・点数計算ヘルパー
 # ------------------------
 def get_today_jst_str() -> str:
     return datetime.now(JST).date().isoformat()
@@ -148,6 +151,93 @@ def pick_default_session_label(
         return today_labels[0]
     latest_sid, latest_date = sessions[0]
     return f"{latest_date} (ID:{latest_sid})"
+
+
+def _round_up_100(val: float) -> int:
+    return int(math.ceil(val / 100.0) * 100)
+
+
+def calculate_mahjong_score_summary(
+    han: int,
+    fu: int,
+    win_type: str = "ツモ",
+    hand_type: str = "門前",
+) -> str:
+    """
+    ハン数・符・和了方法（ツモ/ロン）・門前/鳴きから、子・親それぞれの点数を返す。
+    例: ツモなら「子 2000/4000 ｜ 親 4000オール」、ロンなら「子 8000 ｜ 親 12000」
+    """
+    h = max(1, int(han))
+    f_raw = max(20, int(fu))
+    is_tsumo = str(win_type) == "ツモ"
+    is_menzen = str(hand_type) == "門前"
+
+    # 1翻20符・2翻20符は門前ツモ（ピンフツモ）のみ成立
+    if f_raw == 20 and h < 2:
+        return "20符は2翻以上"
+    if f_raw == 20 and h == 2 and not (is_tsumo and is_menzen):
+        return "20符2翻は門前ツモのみ"
+
+    # 25符（チートイツ）は原則2翻以上（1翻25符は通常成立しない）
+    if f_raw == 25 and h < 2:
+        return "25符は2翻以上"
+
+    # 満貫以上の判定
+    # 5翻: 満貫 / 6-7翻: 跳満 / 8-10翻: 倍満 / 11-12翻: 三倍満 / 13翻以上: 役満
+    if h >= 13:
+        ko_ron = 32000
+        ko_tsumo_ko = 8000
+        ko_tsumo_oya = 16000
+        oya_ron = 48000
+        oya_tsumo_all = 16000
+    elif h >= 11:
+        ko_ron = 24000
+        ko_tsumo_ko = 6000
+        ko_tsumo_oya = 12000
+        oya_ron = 36000
+        oya_tsumo_all = 12000
+    elif h >= 8:
+        ko_ron = 16000
+        ko_tsumo_ko = 4000
+        ko_tsumo_oya = 8000
+        oya_ron = 24000
+        oya_tsumo_all = 8000
+    elif h >= 6:
+        ko_ron = 12000
+        ko_tsumo_ko = 3000
+        ko_tsumo_oya = 6000
+        oya_ron = 18000
+        oya_tsumo_all = 6000
+    elif h == 5:
+        ko_ron = 8000
+        ko_tsumo_ko = 2000
+        ko_tsumo_oya = 4000
+        oya_ron = 12000
+        oya_tsumo_all = 4000
+    else:
+        # 1〜4翻：符の1の位は切り上げ（25符以外）
+        eff_fu = 25 if f_raw == 25 else int(math.ceil(f_raw / 10.0) * 10)
+        base = eff_fu * (2 ** (h + 2))
+        if base >= 2000:
+            # 満貫到達
+            ko_ron = 8000
+            ko_tsumo_ko = 2000
+            ko_tsumo_oya = 4000
+            oya_ron = 12000
+            oya_tsumo_all = 4000
+        else:
+            ko_ron = _round_up_100(base * 4)
+            ko_tsumo_ko = _round_up_100(base)
+            ko_tsumo_oya = _round_up_100(base * 2)
+            oya_ron = _round_up_100(base * 6)
+            oya_tsumo_all = _round_up_100(base * 2)
+
+    if is_tsumo:
+        return (
+            f"子 {ko_tsumo_ko}/{ko_tsumo_oya} ｜ "
+            f"親 {oya_tsumo_all}オール"
+        )
+    return f"子 {ko_ron} ｜ 親 {oya_ron}"
 
 
 @st.cache_data(ttl=300)
@@ -924,6 +1014,7 @@ ctx = {
     "set_flash": set_flash,
     "load_all_data_with_fallback": load_all_data_with_fallback,
     "calc_auto_han_from_master": calc_auto_han_from_master,
+    "calculate_mahjong_score_summary": calculate_mahjong_score_summary,
     "clear_sheets_except_header": clear_sheets_except_header,
     "compute_form_streaks_and_mvp": compute_form_streaks_and_mvp,
     "extract_high_score_wins": extract_high_score_wins,
@@ -973,6 +1064,8 @@ elif page == "本日の結果":
     render_today_results_page(ctx)
 elif page == "分析":
     render_analysis_page(ctx)
+elif page == "点数一覧":
+    render_score_table_page(ctx)
 
 if ctx.get("default_win_player"):
     st.session_state["last_default_win_player"] = ctx["default_win_player"]

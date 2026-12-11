@@ -1,4 +1,5 @@
 import html
+import math
 import pandas as pd
 import streamlit as st
 from ui_game_admin import render_latest_data_sync_bar
@@ -50,6 +51,49 @@ def _normalize_yaku_display_name(raw_name: str, existing_names: set[str]) -> str
     return clean
 
 
+def _fallback_score_summary(han: int, fu: int, win_type: str, hand_type: str) -> str:
+    h = max(1, int(han))
+    f_raw = max(20, int(fu))
+    is_tsumo = str(win_type) == "ツモ"
+    is_menzen = str(hand_type) == "門前"
+
+    if f_raw == 20 and h < 2:
+        return "20符は2翻以上"
+    if f_raw == 20 and h == 2 and not (is_tsumo and is_menzen):
+        return "20符2翻は門前ツモのみ"
+    if f_raw == 25 and h < 2:
+        return "25符は2翻以上"
+
+    def _up100(x: float) -> int:
+        return int(math.ceil(x / 100.0) * 100)
+
+    if h >= 13:
+        ko_ron, ko_tk, ko_to, oya_ron, oya_ta = 32000, 8000, 16000, 48000, 16000
+    elif h >= 11:
+        ko_ron, ko_tk, ko_to, oya_ron, oya_ta = 24000, 6000, 12000, 36000, 12000
+    elif h >= 8:
+        ko_ron, ko_tk, ko_to, oya_ron, oya_ta = 16000, 4000, 8000, 24000, 8000
+    elif h >= 6:
+        ko_ron, ko_tk, ko_to, oya_ron, oya_ta = 12000, 3000, 6000, 18000, 6000
+    elif h == 5:
+        ko_ron, ko_tk, ko_to, oya_ron, oya_ta = 8000, 2000, 4000, 12000, 4000
+    else:
+        eff_fu = 25 if f_raw == 25 else int(math.ceil(f_raw / 10.0) * 10)
+        base = eff_fu * (2 ** (h + 2))
+        if base >= 2000:
+            ko_ron, ko_tk, ko_to, oya_ron, oya_ta = 8000, 2000, 4000, 12000, 4000
+        else:
+            ko_ron = _up100(base * 4)
+            ko_tk = _up100(base)
+            ko_to = _up100(base * 2)
+            oya_ron = _up100(base * 6)
+            oya_ta = _up100(base * 2)
+
+    if is_tsumo:
+        return f"子 {ko_tk}/{ko_to} ｜ 親 {oya_ta}オール"
+    return f"子 {ko_ron} ｜ 親 {oya_ron}"
+
+
 def render_win_page(ctx: dict):
     active_book = ctx["active_book"]
     sessions = ctx["sessions"]
@@ -61,6 +105,7 @@ def render_win_page(ctx: dict):
     fu_presets = ctx["fu_presets"]
     quick_yaku_candidates = ctx["quick_yaku_candidates"]
     calc_auto_han_from_master = ctx["calc_auto_han_from_master"]
+    calc_score_summary_fn = ctx.get("calculate_mahjong_score_summary")
     run_with_retry = ctx.get("run_with_retry")
     enqueue_failed_write = ctx.get("enqueue_failed_write")
     delete_win = ctx["delete_win"]
@@ -668,6 +713,21 @@ def render_win_page(ctx: dict):
 
     han_val = max(1, base_auto_han + extra_manual_han)
 
+    if callable(calc_score_summary_fn):
+        score_text = calc_score_summary_fn(
+            han=han_val,
+            fu=fu_val,
+            win_type=win_type,
+            hand_type=hand_type,
+        )
+    else:
+        score_text = _fallback_score_summary(
+            han=han_val,
+            fu=fu_val,
+            win_type=win_type,
+            hand_type=hand_type,
+        )
+
     method_label = (
         f"ロン→{loser}" if (win_type == "ロン" and loser) else win_type
     )
@@ -681,7 +741,7 @@ def render_win_page(ctx: dict):
     )
     live_summary_text = (
         f"【{player}】{method_label}／{hand_type}｜"
-        f"{yaku_summary}（{han_val}翻 {fu_val}符）"
+        f"{yaku_summary}（{han_val}翻 {fu_val}符）｜{score_text}"
     )
 
     st.markdown(
