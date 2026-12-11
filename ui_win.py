@@ -228,12 +228,35 @@ def render_win_page(ctx: dict):
         if session_id is not None:
             session_players = parse_session_players(all_data, session_id)
 
+    table_players: list[str] = []
+    if session_id is not None:
+        raw_table = st.session_state.get(f"table_players_{session_id}", [])
+        if isinstance(raw_table, (list, tuple)) and len(raw_table) == 4:
+            if session_players:
+                table_players = [p for p in raw_table if p in session_players]
+            else:
+                table_players = [p for p in raw_table if p in all_players]
+            if len(table_players) != 4:
+                table_players = []
+
     primary_players = (
-        session_players
-        if (session_id is not None and session_players)
-        else all_players
+        table_players
+        if table_players
+        else (
+            session_players
+            if (session_id is not None and session_players)
+            else all_players
+        )
     )
     ctx["default_win_player"] = primary_players[0]
+
+    # 半荘登録で選んだ卓の4人（または対局日候補）が切り替わったら和了者も先頭へ同期
+    candidate_sig = (session_id, tuple(primary_players))
+    if st.session_state.get("win_last_candidate_sig") != candidate_sig:
+        st.session_state["win_last_candidate_sig"] = candidate_sig
+        st.session_state["win_player_seg"] = primary_players[0]
+        st.session_state["win_player_other_select"] = "— 並んでいる人から選ぶ —"
+
     other_players_pool = [
         p for p in all_players if p not in primary_players
     ]
