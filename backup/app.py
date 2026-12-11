@@ -110,6 +110,7 @@ MENU_PAGES = [
 DORA_YAKU = ["ドラ", "赤ドラ", "裏ドラ"]
 SPECIAL_YAKU = ["役牌", "ドラ", "赤ドラ", "裏ドラ"]
 FU_PRESETS = ["20", "25", "30", "40", "50", "その他"]
+# ピンフと平和は同一扱いとし、白・發・中は役牌側でまとめるため除外
 QUICK_YAKU_CANDIDATES = [
     "リーチ",
     "立直",
@@ -118,7 +119,6 @@ QUICK_YAKU_CANDIDATES = [
     "タンヤオ",
     "断么九",
     "ピンフ",
-    "平和",
     "役牌",
     "ドラ",
     "赤ドラ",
@@ -682,9 +682,9 @@ def reset_win_form_state():
             or k.startswith("dora_cnt_")
         ):
             st.session_state[k] = 1
-        elif k.startswith("dora_choice_"):
+        elif k.startswith("dora_choice_") or k.startswith("yakuhai_choice_"):
             st.session_state[k] = "0"
-        elif k.startswith("dora_custom_"):
+        elif k.startswith("dora_custom_") or k.startswith("yakuhai_custom_"):
             st.session_state[k] = 4
     st.session_state["win_fu_preset"] = "30"
     st.session_state["win_han_manual_chk"] = False

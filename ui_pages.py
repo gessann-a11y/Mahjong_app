@@ -493,29 +493,58 @@ def render_win_page(ctx: dict):
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
 
-    # スマホ一画面に多くの選択肢をぎゅっと並べつつ、最下部固定ボタンの余白を確保
+    # スマホでも columns が縦積みにならず横並びを維持するためのCSS＋最下部固定ボタン
     st.markdown(
         """
         <style>
         .block-container {
-            padding-top: 0.85rem !important;
+            padding-top: 0.75rem !important;
             padding-bottom: 5.5rem !important;
-            padding-left: 0.65rem !important;
-            padding-right: 0.65rem !important;
+            padding-left: 0.55rem !important;
+            padding-right: 0.55rem !important;
+            max-width: 100% !important;
+        }
+        /* スマホ幅でも横並びを維持 */
+        div[data-testid="stHorizontalBlock"] {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: flex-start !important;
+            gap: 0.35rem !important;
+            width: 100% !important;
+        }
+        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
+            flex: 1 1 0 !important;
+            min-width: 0 !important;
+            width: auto !important;
         }
         div[data-testid="stVerticalBlock"] > div {
-            gap: 0.22rem !important;
+            gap: 0.2rem !important;
         }
         div[data-testid="stCheckbox"] label,
-        div[data-testid="stRadio"] label {
+        div[data-testid="stRadio"] label,
+        div[data-testid="stSegmentedControl"] button {
+            font-size: 0.78rem !important;
+            line-height: 1.2 !important;
+        }
+        div[data-testid="stCheckbox"] label {
             margin-bottom: 0px !important;
             padding-top: 0px !important;
             padding-bottom: 0px !important;
-            font-size: 0.84rem !important;
-            line-height: 1.25 !important;
+        }
+        div[data-testid="stCheckbox"] label p {
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+            font-size: 0.78rem !important;
+        }
+        div[data-testid="stSegmentedControl"] button {
+            padding-left: 0.3rem !important;
+            padding-right: 0.3rem !important;
+            min-width: 0 !important;
         }
         div[data-testid="stCheckbox"] {
-            min-height: 1.5rem !important;
+            min-height: 1.45rem !important;
         }
         hr {
             margin-top: 0.35rem !important;
@@ -615,7 +644,7 @@ def render_win_page(ctx: dict):
                 st.rerun()
 
     else:
-        p_col, wt_col, ht_col = st.columns([1.4, 1.0, 1.0])
+        p_col, wt_col, ht_col = st.columns([1.2, 1.0, 1.0])
         with p_col:
             player = st.selectbox(
                 "和了者", candidate_players, key="win_player_select"

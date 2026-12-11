@@ -2,6 +2,37 @@ import pandas as pd
 import streamlit as st
 
 
+EXCLUDED_SINGLE_HONORS = {"白", "發", "発", "中"}
+
+
+def _extract_row_han(row: pd.Series, hand_type: str) -> int | None:
+    """
+    yaku_df の1行から対象手牌状態（門前/鳴き）の翻数を取得する。
+    取得できない場合は None を返す。
+    """
+    candidates = (
+        ["鳴き", "食い下がり", "翻", "翻数", "門前"]
+        if hand_type == "鳴き"
+        else ["門前", "翻", "翻数", "鳴き"]
+    )
+    for col in candidates:
+        if col in row.index:
+            num = pd.to_numeric(row.get(col), errors="coerce")
+            if pd.notna(num):
+                return int(num)
+    return None
+
+
+def _normalize_yaku_display_name(raw_name: str, existing_names: set[str]) -> str:
+    """
+    「平和」は「ピンフ」と同一扱いとし、マスタに「ピンフ」があれば「ピンフ」へ統一する。
+    """
+    clean = str(raw_name).strip()
+    if clean == "平和" and "ピンフ" in existing_names:
+        return "ピンフ"
+    return clean
+
+
 def render_player_page(ctx: dict):
     active_book = ctx["active_book"]
     all_data = ctx["all_data"]
@@ -462,34 +493,51 @@ def render_win_page(ctx: dict):
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
 
-    # スマホ一画面に多くの選択肢を並べるための高密度CSS
+    # スマホ一画面に多くの選択肢をぎゅっと並べつつ、最下部固定ボタンの余白を確保
     st.markdown(
         """
         <style>
         .block-container {
-            padding-top: 1.0rem !important;
-            padding-bottom: 2.0rem !important;
-            padding-left: 0.75rem !important;
-            padding-right: 0.75rem !important;
+            padding-top: 0.85rem !important;
+            padding-bottom: 5.5rem !important;
+            padding-left: 0.65rem !important;
+            padding-right: 0.65rem !important;
         }
-        div[data-testid="stVerticalBlock"] > div:has(div[data-testid="stCheckbox"]) {
-            gap: 0.15rem !important;
+        div[data-testid="stVerticalBlock"] > div {
+            gap: 0.22rem !important;
         }
         div[data-testid="stCheckbox"] label,
         div[data-testid="stRadio"] label {
             margin-bottom: 0px !important;
             padding-top: 0px !important;
             padding-bottom: 0px !important;
-            font-size: 0.86rem !important;
+            font-size: 0.84rem !important;
+            line-height: 1.25 !important;
+        }
+        div[data-testid="stCheckbox"] {
+            min-height: 1.5rem !important;
         }
         hr {
-            margin-top: 0.45rem !important;
-            margin-bottom: 0.45rem !important;
+            margin-top: 0.35rem !important;
+            margin-bottom: 0.35rem !important;
         }
         h3 {
-            margin-top: 0.2rem !important;
-            margin-bottom: 0.25rem !important;
-            font-size: 1.0rem !important;
+            margin-top: 0.15rem !important;
+            margin-bottom: 0.2rem !important;
+            font-size: 0.98rem !important;
+        }
+        /* 「和了登録へ進む」直前のマーカーに続くボタンを画面最下部に固定 */
+        div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) + div[data-testid="stElementContainer"] {
+            position: fixed !important;
+            left: 0 !important;
+            right: 0 !important;
+            bottom: 0 !important;
+            z-index: 999 !important;
+            background: rgba(255, 255, 255, 0.96) !important;
+            backdrop-filter: blur(6px);
+            padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom)) 0.75rem !important;
+            border-top: 1px solid rgba(49, 51, 63, 0.14);
+            box-shadow: 0 -4px 14px rgba(0, 0, 0, 0.08);
         }
         </style>
         """,
@@ -608,11 +656,11 @@ def render_win_page(ctx: dict):
 
         st.divider()
         selected: dict[str, int] = {}
+        count_quick_options = ["0", "1", "2", "3", "4〜"]
 
         # ドラ（0/1/2/3 はワンタップ選択、4以降は手入力）
         st.markdown("**ドラ**")
         d_cols = st.columns(3)
-        dora_quick_options = ["0", "1", "2", "3", "4〜"]
         for col, d_name in zip(d_cols, dora_yaku):
             with col:
                 st.caption(d_name)
@@ -620,7 +668,7 @@ def render_win_page(ctx: dict):
                 custom_key = f"dora_custom_{d_name}"
                 d_choice = st.segmented_control(
                     d_name,
-                    dora_quick_options,
+                    count_quick_options,
                     default="0",
                     label_visibility="collapsed",
                     key=choice_key,
@@ -646,53 +694,117 @@ def render_win_page(ctx: dict):
                 if d_cnt > 0:
                     selected[d_name] = d_cnt
 
-        # よく使う役（3列高密度配置・同一役名の重複排除）
+        # 「よく使う役＋1翻＋2翻」を1か所に集約（ピンフ/平和統合・白發中除外）
         all_yaku_names = (
             set(yaku_df["役名"].dropna().astype(str).str.strip().tolist())
             if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns
             else set()
         )
-        quick_names: list[str] = []
+
+        quick_ordered: list[str] = []
         for q in quick_yaku_candidates:
-            q_clean = str(q).strip()
+            q_clean = _normalize_yaku_display_name(q, all_yaku_names)
             if (
                 q_clean in all_yaku_names
                 and q_clean not in dora_yaku
-                and q_clean not in quick_names
+                and q_clean not in EXCLUDED_SINGLE_HONORS
+                and q_clean not in quick_ordered
             ):
-                quick_names.append(q_clean)
+                quick_ordered.append(q_clean)
 
-        if quick_names:
-            st.markdown("**よく使う役**")
-            q_cols = st.columns(3)
-            for i, name in enumerate(quick_names):
-                target_col = q_cols[i % 3]
-                checked = target_col.checkbox(name, key=f"quick_chk_{name}")
-                if checked:
-                    if name in special_yaku:
-                        cnt = target_col.number_input(
-                            f"{name}数",
-                            min_value=1,
-                            max_value=20,
-                            value=1,
-                            step=1,
-                            label_visibility="collapsed",
-                            key=f"quick_cnt_{name}",
+        han1_names: list[str] = []
+        han2_names: list[str] = []
+        if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns:
+            for _, row in yaku_df.iterrows():
+                raw_y = str(row.get("役名", "")).strip()
+                if not raw_y or raw_y in EXCLUDED_SINGLE_HONORS:
+                    continue
+                y_name = _normalize_yaku_display_name(raw_y, all_yaku_names)
+                if (
+                    not y_name
+                    or y_name in dora_yaku
+                    or y_name in EXCLUDED_SINGLE_HONORS
+                    or y_name in quick_ordered
+                ):
+                    continue
+                han_val_row = _extract_row_han(row, hand_type)
+                if han_val_row == 1 and y_name not in han1_names:
+                    han1_names.append(y_name)
+                elif han_val_row == 2 and y_name not in han2_names:
+                    han2_names.append(y_name)
+
+        consolidated_names = quick_ordered + han1_names + han2_names
+
+        if consolidated_names:
+            st.markdown("**よく使う役・1翻・2翻**")
+            c_cols = st.columns(3)
+            for i, name in enumerate(consolidated_names):
+                target_col = c_cols[i % 3]
+                if name == "役牌":
+                    target_col.caption(name)
+                    yh_choice = target_col.segmented_control(
+                        name,
+                        count_quick_options,
+                        default="0",
+                        label_visibility="collapsed",
+                        key="yakuhai_choice_quick",
+                    )
+                    if not yh_choice:
+                        yh_choice = "0"
+                    if yh_choice == "4〜":
+                        yh_cnt = int(
+                            target_col.number_input(
+                                "役牌数",
+                                min_value=4,
+                                max_value=20,
+                                value=4,
+                                step=1,
+                                label_visibility="collapsed",
+                                key="yakuhai_custom_quick",
+                            )
                         )
-                        selected[name] = int(cnt)
                     else:
-                        selected[name] = 1
+                        yh_cnt = int(yh_choice)
+                    if yh_cnt > 0:
+                        selected[name] = yh_cnt
+                else:
+                    q_key = f"quick_chk_{name}"
+                    checked = target_col.checkbox(name, key=q_key)
+                    if checked:
+                        if name in special_yaku:
+                            cnt = target_col.number_input(
+                                f"{name}数",
+                                min_value=1,
+                                max_value=20,
+                                value=1,
+                                step=1,
+                                label_visibility="collapsed",
+                                key=f"quick_cnt_{name}",
+                            )
+                            selected[name] = int(cnt)
+                        else:
+                            selected[name] = 1
 
-        # カテゴリ別役（3列配置で一画面に多く表示）
+        # 残りのカテゴリ別役（白・發・中と集約済み役を除外して3列配置）
         if yaku_df is not None and not yaku_df.empty and "カテゴリ" in yaku_df.columns:
-            st.markdown("**カテゴリ別役**")
+            st.markdown("**その他の役（3翻〜・役満など）**")
             categories = list(yaku_df["カテゴリ"].dropna().unique())
-            excluded_from_cat = set(quick_names) | set(dora_yaku)
+            excluded_from_cat = (
+                set(consolidated_names)
+                | set(dora_yaku)
+                | EXCLUDED_SINGLE_HONORS
+                | {"平和"}
+            )
 
             for category in categories:
                 target = yaku_df[
                     (yaku_df["カテゴリ"] == category)
-                    & (~yaku_df["役名"].isin(excluded_from_cat))
+                    & (
+                        ~yaku_df["役名"]
+                        .astype(str)
+                        .str.strip()
+                        .isin(excluded_from_cat)
+                    )
                 ]
                 if target.empty:
                     continue
@@ -700,8 +812,15 @@ def render_win_page(ctx: dict):
                 with st.expander(f"{category}（{len(target)}）", expanded=False):
                     cat_cols = st.columns(3)
                     for i, (_, row) in enumerate(target.iterrows()):
-                        name = str(row["役名"]).strip()
-                        if not name or name in selected:
+                        raw_name = str(row["役名"]).strip()
+                        name = _normalize_yaku_display_name(
+                            raw_name, all_yaku_names
+                        )
+                        if (
+                            not name
+                            or name in EXCLUDED_SINGLE_HONORS
+                            or name in selected
+                        ):
                             continue
                         target_col = cat_cols[i % 3]
                         chk_key = f"yaku_chk_{category}_{name}"
@@ -788,6 +907,11 @@ def render_win_page(ctx: dict):
                 f"選択中：{player} / {hand_type} / {detail_text} / {fu_val}符{han_val}翻 — {yaku_summary}"
             )
 
+        # 直後のボタンを画面最下部に固定するためのアンカー
+        st.markdown(
+            '<div id="sticky-win-submit-anchor"></div>',
+            unsafe_allow_html=True,
+        )
         if st.button(
             "和了登録へ進む", type="primary", width="stretch"
         ):
