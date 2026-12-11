@@ -969,7 +969,7 @@ def render_win_page(ctx: dict):
         <style>
         .block-container {
             padding-top: 0.75rem !important;
-            padding-bottom: 8.5rem !important;
+            padding-bottom: 9.0rem !important;
             padding-left: 0.55rem !important;
             padding-right: 0.55rem !important;
             max-width: 100% !important;
@@ -1024,18 +1024,25 @@ def render_win_page(ctx: dict):
             margin-bottom: 0.2rem !important;
             font-size: 0.98rem !important;
         }
-        /* サマリーバー（2行目）と「和了を保存」ボタンが重ならないよう十分な縦間隔を確保 */
+        /* サマリーバーの白背景が2行目途中で切れないよう高さと不透明背景を明示 */
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) {
             position: fixed !important;
             left: 0 !important;
             right: 0 !important;
-            bottom: 4.35rem !important;
+            bottom: 4.5rem !important;
             z-index: 999 !important;
-            background: rgba(255, 255, 255, 0.98) !important;
-            backdrop-filter: blur(6px);
-            padding: 0.32rem 0.75rem 0.25rem 0.75rem !important;
-            border-top: 1px solid rgba(49, 51, 63, 0.18);
-            box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.06);
+            background-color: #ffffff !important;
+            padding: 0.35rem 0.75rem 0.3rem 0.75rem !important;
+            min-height: 2.3rem !important;
+            border-top: 1px solid rgba(49, 51, 63, 0.2);
+            box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.08);
+        }
+        div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) > div,
+        div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) [data-testid="stMarkdownContainer"] {
+            background-color: #ffffff !important;
+            height: auto !important;
+            min-height: 2.0rem !important;
+            overflow: visible !important;
         }
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) + div[data-testid="stElementContainer"] {
             position: fixed !important;
@@ -1043,19 +1050,21 @@ def render_win_page(ctx: dict):
             right: 0 !important;
             bottom: 0 !important;
             z-index: 999 !important;
-            background: rgba(255, 255, 255, 0.98) !important;
-            backdrop-filter: blur(6px);
+            background-color: #ffffff !important;
             padding: 0.25rem 0.75rem calc(0.45rem + env(safe-area-inset-bottom)) 0.75rem !important;
         }
         .win-live-mini-bar {
-            font-size: 0.70rem !important;
-            line-height: 1.22 !important;
-            max-height: calc(0.70rem * 1.22 * 2 + 0.12rem) !important;
-            color: #1f2937 !important;
+            display: block !important;
+            font-size: 0.72rem !important;
+            line-height: 1.25 !important;
+            min-height: calc(0.72rem * 1.25 * 2) !important;
+            max-height: calc(0.72rem * 1.25 * 2 + 0.15rem) !important;
+            color: #111827 !important;
+            background-color: #ffffff !important;
             white-space: normal !important;
             overflow-wrap: anywhere !important;
             word-break: break-word !important;
-            overflow: hidden !important;
+            overflow: visible !important;
         }
         </style>
         """,
