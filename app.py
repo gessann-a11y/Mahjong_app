@@ -1041,6 +1041,7 @@ if st.session_state.pop("end_day_reset_requested", False):
         "pt_manual_",
         "pt_override_",
         "session_members_",
+        "cleared_session_members_",
         "pick_four_",
         "tobi_attacker_",
         "tobi_no_award_",
@@ -1081,6 +1082,20 @@ if st.session_state.pop("end_day_reset_requested", False):
             st.session_state.pop(k, None)
     for ek in exact_keys_to_clear:
         st.session_state.pop(ek, None)
+
+    # 対局日管理の「対局日を選択」を未選択状態にし、その日の参加者を空白化するフラグを立てる
+    st.session_state["session_manager_select"] = None
+    st.session_state["session_manager_cleared_by_end_day"] = True
+    for sid_item, _ in parse_sessions(
+        st.session_state.get("last_good_all_data", {}).get(
+            st.session_state.get("active_spreadsheet", DEFAULT_BOOK_NAME), {}
+        )
+    ):
+        st.session_state[f"cleared_session_members_{sid_item}"] = True
+        st.session_state[f"session_members_{sid_item}"] = []
+
+    # 和了登録の対局日を「記録しない（通算扱い）」に設定
+    st.session_state["win_session_select"] = "記録しない（通算扱い）"
 
 
 if st.session_state.pop("scroll_top_requested", False):

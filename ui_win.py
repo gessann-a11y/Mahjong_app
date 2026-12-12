@@ -165,19 +165,6 @@ def render_win_page(ctx: dict):
             padding-right: 0.45rem !important;
             max-width: 100% !important;
         }
-        div[data-testid="stHorizontalBlock"] {
-            display: flex !important;
-            flex-direction: row !important;
-            flex-wrap: nowrap !important;
-            align-items: flex-start !important;
-            gap: 0.25rem !important;
-            width: 100% !important;
-        }
-        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
-            flex: 1 1 0 !important;
-            min-width: 0 !important;
-            width: auto !important;
-        }
         div[data-testid="stVerticalBlock"] > div {
             gap: 0.08rem !important;
         }
@@ -306,15 +293,19 @@ def render_win_page(ctx: dict):
             f"{d} (ID:{sid})": sid for sid, d in sessions
         }
         labels = list(session_options.keys())
-        default_idx = (
-            labels.index(default_session_label)
-            if default_session_label in labels
-            else 0
-        )
+        if "win_session_select" not in st.session_state:
+            default_idx = (
+                labels.index(default_session_label)
+                if default_session_label in labels
+                else 0
+            )
+            st.session_state["win_session_select"] = labels[default_idx]
+        elif st.session_state["win_session_select"] not in labels:
+            st.session_state["win_session_select"] = "記録しない（通算扱い）"
+
         selected_ses_label = st.selectbox(
             "対局日",
             labels,
-            index=default_idx,
             label_visibility="collapsed",
             key="win_session_select",
         )
@@ -532,40 +523,38 @@ def render_win_page(ctx: dict):
     st.divider()
 
     selected: dict[str, int] = {}
-    # ドラは「ドラ」のみ、1〜5と6〜（手入力）
+    # ドラは「ドラ」のみ、1行全体を使って表示
     dora_quick_options = ["0", "1", "2", "3", "4", "5", "6〜"]
-    dora_col, _ = st.columns([2.2, 1.0])
-    with dora_col:
-        st.caption("ドラ")
-        choice_key = "dora_choice_ドラ"
-        custom_key = "dora_custom_ドラ"
-        d_choice = st.segmented_control(
-            "ドラ",
-            dora_quick_options,
-            default="0",
-            label_visibility="collapsed",
-            key=choice_key,
-        )
-        if not d_choice:
-            d_choice = "0"
+    st.caption("ドラ")
+    choice_key = "dora_choice_ドラ"
+    custom_key = "dora_custom_ドラ"
+    d_choice = st.segmented_control(
+        "ドラ",
+        dora_quick_options,
+        default="0",
+        label_visibility="collapsed",
+        key=choice_key,
+    )
+    if not d_choice:
+        d_choice = "0"
 
-        if d_choice == "6〜":
-            d_cnt = int(
-                st.number_input(
-                    "ドラ枚数",
-                    min_value=6,
-                    max_value=24,
-                    value=6,
-                    step=1,
-                    label_visibility="collapsed",
-                    key=custom_key,
-                )
+    if d_choice == "6〜":
+        d_cnt = int(
+            st.number_input(
+                "ドラ枚数",
+                min_value=6,
+                max_value=24,
+                value=6,
+                step=1,
+                label_visibility="collapsed",
+                key=custom_key,
             )
-        else:
-            d_cnt = int(d_choice)
+        )
+    else:
+        d_cnt = int(d_choice)
 
-        if d_cnt > 0:
-            selected["ドラ"] = d_cnt
+    if d_cnt > 0:
+        selected["ドラ"] = d_cnt
 
     all_yaku_names = (
         set(yaku_df["役名"].dropna().astype(str).str.strip().tolist())

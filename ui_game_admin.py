@@ -99,54 +99,78 @@ def render_session_page(ctx: dict):
         session_options = {f"{d} (ID:{sid})": sid for sid, d in sessions}
         option_labels = list(session_options.keys())
 
-        if (
-            "session_manager_select" not in st.session_state
-            or st.session_state["session_manager_select"] not in session_options
-        ):
+        if st.session_state.pop("session_manager_cleared_by_end_day", False):
+            st.session_state["session_manager_select"] = None
+        elif "session_manager_select" not in st.session_state:
             st.session_state["session_manager_select"] = (
                 default_session_label or option_labels[0]
             )
+        elif (
+            st.session_state["session_manager_select"] is not None
+            and st.session_state["session_manager_select"] not in session_options
+        ):
+            st.session_state["session_manager_select"] = None
 
         selected_label = st.selectbox(
             "対局日を選択",
             option_labels,
+            index=None,
+            placeholder="対局日を選択してください（未選択）",
             key="session_manager_select",
         )
-        session_id = session_options[selected_label]
 
-        players = parse_players(all_data)
-        current_members = parse_session_players(all_data, session_id)
-
-        if not players:
-            st.warning("先に「プレイヤー管理」からプレイヤーを登録してください")
-        else:
-            members = st.multiselect(
-                "その日の参加者（4人 / 8人 / 12人など全員選択可）",
-                players,
-                default=[m for m in current_members if m in players],
-                key=f"session_members_{session_id}",
+        if not selected_label:
+            st.caption(
+                "現在、対局日は未選択状態です。「今日の対局日を作成 / 更新」または上の欄から対局日を選んでください。"
             )
-            if len(members) < 4:
-                st.caption(
-                    f"現在 {len(members)} 人選択中（半荘登録には4人以上必要です）"
-                )
-            elif len(members) > 4:
-                st.caption(
-                    f"現在 {len(members)} 人選択中（半荘登録画面で卓ごとの4人を選べます）"
-                )
+        else:
+            session_id = session_options[selected_label]
+            players = parse_players(all_data)
+            cleared_flag = st.session_state.pop(
+                f"cleared_session_members_{session_id}", False
+            )
+            current_members = (
+                []
+                if cleared_flag
+                else parse_session_players(all_data, session_id)
+            )
+            members_key = f"session_members_{session_id}"
+            if members_key not in st.session_state:
+                st.session_state[members_key] = [
+                    m for m in current_members if m in players
+                ]
 
-            if st.button(
-                "参加者を保存", type="primary", width="stretch"
-            ):
-                add_session_players(session_id, members, book_target=active_book)
-                st.session_state.pop(f"table_players_{session_id}", None)
-                st.session_state.pop(f"applied_table_{session_id}", None)
-                try:
-                    clear_all_caches()
-                except Exception:
-                    pass
-                set_flash("success", "参加者を保存しました")
-                st.rerun()
+            if not players:
+                st.warning("先に「プレイヤー管理」からプレイヤーを登録してください")
+            else:
+                members = st.multiselect(
+                    "その日の参加者（4人 / 8人 / 12人など全員選択可）",
+                    players,
+                    key=members_key,
+                )
+                if len(members) < 4:
+                    st.caption(
+                        f"現在 {len(members)} 人選択中（半荘登録には4人以上必要です）"
+                    )
+                elif len(members) > 4:
+                    st.caption(
+                        f"現在 {len(members)} 人選択中（半荘登録画面で卓ごとの4人を選べます）"
+                    )
+
+                if st.button(
+                    "参加者を保存", type="primary", width="stretch"
+                ):
+                    add_session_players(
+                        session_id, members, book_target=active_book
+                    )
+                    st.session_state.pop(f"table_players_{session_id}", None)
+                    st.session_state.pop(f"applied_table_{session_id}", None)
+                    try:
+                        clear_all_caches()
+                    except Exception:
+                        pass
+                    set_flash("success", "参加者を保存しました")
+                    st.rerun()
     else:
         st.caption("対局日がまだありません。上のボタンから作成してください。")
 
@@ -289,11 +313,16 @@ def render_game_page(ctx: dict):
         if key not in st.session_state:
             st.session_state[key] = 250
 
-    # 2行×2列でコンパクトに配置
+    # 2行×2列で確実に配置
     scores_100: dict[str, int] = {}
-    row1_c1, row1_c2 = st.columns(2)
-    row2_c1, row2_c2 = st.columns(2)
-    grid_cells = [row1_c1, row1_c2, row2_c1, row2_c2]
+    grid_row_1 = st.columns(2, gap="small")
+    grid_row_2 = st.columns(2, gap="small")
+    grid_cells = [
+        grid_row_1[0],
+        grid_row_1[1],
+        grid_row_2[0],
+        grid_row_2[1],
+    ]
 
     if auto_last:
         first_three = players[:3]
