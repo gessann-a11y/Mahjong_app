@@ -26,14 +26,100 @@ def render_latest_data_sync_bar(ctx: dict, key_suffix: str):
                 st.rerun()
 
 
+def _render_player_win_and_yaku_summary(ctx: dict, target_player: str):
+    all_data = ctx["all_data"]
+    parse_win_detail_stats = ctx.get("parse_win_detail_stats")
+    parse_yaku_stats = ctx.get("parse_yaku_stats")
+
+    st.markdown("**和了傾向・役一覧**")
+
+    win_events_rows = all_data.get("win_events", [])[1:]
+    win_yaku_rows = all_data.get("win_yaku", [])[1:]
+
+    player_win_ids: set[str] = set()
+    tsumo_cnt = 0
+    ron_cnt = 0
+    deal_in_cnt = 0
+    han_list: list[float] = []
+
+    for row in win_events_rows:
+        if len(row) >= 5:
+            wid = str(row[0]).strip()
+            w_player = str(row[1]).strip()
+            w_type = str(row[3]).strip()
+            loser = str(row[4]).strip()
+            han_raw = pd.to_numeric(row[8], errors="coerce") if len(row) >= 9 else None
+
+            if w_player == target_player:
+                if wid:
+                    player_win_ids.add(wid)
+                if w_type == "ツモ":
+                    tsumo_cnt += 1
+                elif w_type == "ロン":
+                    ron_cnt += 1
+                if han_raw is not None and pd.notna(han_raw):
+                    han_list.append(float(han_raw))
+
+            if loser == target_player:
+                deal_in_cnt += 1
+
+    total_wins = len(player_win_ids) if player_win_ids else (tsumo_cnt + ron_cnt)
+    avg_han = (sum(han_list) / len(han_list)) if han_list else None
+
+    if total_wins > 0 or deal_in_cnt > 0:
+        w1, w2, w3, w4 = st.columns(4)
+        w1.metric("和了回数", f"{total_wins}")
+        w2.metric("ツモ / ロン", f"{tsumo_cnt} / {ron_cnt}")
+        w3.metric("放銃回数", f"{deal_in_cnt}")
+        w4.metric("平均翻数", f"{avg_han:.1f}翻" if avg_han is not None else "—")
+
+    yaku_counts: dict[str, int] = {}
+    for row in win_yaku_rows:
+        if len(row) >= 2:
+            wid = str(row[0]).strip()
+            y_name = str(row[1]).strip()
+            if not wid or not y_name or wid not in player_win_ids:
+                continue
+            if y_name in {"赤ドラ", "裏ドラ"}:
+                y_name = "ドラ"
+            cnt_val = pd.to_numeric(row[2], errors="coerce") if len(row) >= 3 else 1
+            cnt_i = int(cnt_val) if pd.notna(cnt_val) and int(cnt_val) > 0 else 1
+            yaku_counts[y_name] = yaku_counts.get(y_name, 0) + cnt_i
+
+    if yaku_counts:
+        y_sorted = sorted(yaku_counts.items(), key=lambda x: x[1], reverse=True)
+        y_df = pd.DataFrame(
+            [{"役名": k, "回数": v} for k, v in y_sorted],
+        )
+        st.dataframe(y_df, hide_index=True, width="stretch")
+    else:
+        # 既存ヘルパーからのフォールバック
+        rendered_any = False
+        if callable(parse_win_detail_stats):
+            try:
+                w_stats = parse_win_detail_stats(all_data)
+                if isinstance(w_stats, dict) and target_player in w_stats:
+                    st.json(w_stats[target_player])
+                    rendered_any = True
+            except Exception:
+                pass
+
+        if callable(parse_yaku_stats):
+            try:
+                y_stats = parse_yaku_stats(all_data, player=target_player)
+                if isinstance(y_stats, pd.DataFrame) and not y_stats.empty:
+                    st.dataframe(y_stats.head(15), hide_index=True, width="stretch")
+                    rendered_any = True
+            except Exception:
+                pass
+
+        if not rendered_any and total_wins == 0:
+            st.caption("まだ和了・役データがありません。")
+
+
 def _render_player_personal_stats(ctx: dict, target_player: str):
     all_data = ctx["all_data"]
     parse_all_player_stats_extended = ctx.get("parse_all_player_stats_extended")
-    parse_games_detail_for_session_ids = ctx.get(
-        "parse_games_detail_for_session_ids"
-    )
-    parse_win_detail_stats = ctx.get("parse_win_detail_stats")
-    parse_yaku_stats = ctx.get("parse_yaku_stats")
 
     st.divider()
     hdr_col, close_col = st.columns([3, 1])
@@ -45,7 +131,7 @@ def _render_player_personal_stats(ctx: dict, target_player: str):
             key="clear_selected_player_btn",
             width="stretch",
         ):
-            st.session_state["player_manage_selector"] = None
+            st.session_state["reset_player_selector_flag"] = True
             st.session_state["selected_player_detail"] = None
             st.rerun()
 
@@ -165,86 +251,7 @@ def _render_player_personal_stats(ctx: dict, target_player: str):
         else:
             st.caption("まだ半荘成績データがありません。")
 
-    st.markdown("**半荘別成績（直近順）**")
-    game_rows_out = []
-    if callable(parse_games_detail_for_session_ids):
-        try:
-            sessions_list = ctx.get("sessions", [])
-            all_sids = [sid for sid, _ in sessions_list]
-            detail_df = parse_games_detail_for_session_ids(all_data, all_sids)
-            if isinstance(detail_df, pd.DataFrame) and not detail_df.empty:
-                p_col = (
-                    "プレイヤー"
-                    if "プレイヤー" in detail_df.columns
-                    else ("player" if "player" in detail_df.columns else None)
-                )
-                if p_col:
-                    sub = detail_df[
-                        detail_df[p_col].astype(str).str.strip()
-                        == target_player
-                    ]
-                    for _, r in sub.iterrows():
-                        game_rows_out.append(r.to_dict())
-        except Exception:
-            game_rows_out = []
-
-    if not game_rows_out:
-        game_meta = {}
-        for row in all_data.get("games", [])[1:]:
-            if len(row) >= 3:
-                game_meta[str(row[0]).strip()] = (
-                    str(row[1]).strip(),
-                    str(row[2]).strip(),
-                )
-        session_dates = {}
-        for row in all_data.get("sessions", [])[1:]:
-            if len(row) >= 2:
-                session_dates[str(row[0]).strip()] = str(row[1]).strip()
-
-        for row in all_data.get("game_results", [])[1:]:
-            if len(row) >= 5 and str(row[1]).strip() == target_player:
-                gid = str(row[0]).strip()
-                sid, rno = game_meta.get(gid, ("", ""))
-                sdate = session_dates.get(sid, "")
-                sc_v = pd.to_numeric(row[2], errors="coerce")
-                rk_v = pd.to_numeric(row[3], errors="coerce")
-                pt_v = pd.to_numeric(row[4], errors="coerce")
-                game_rows_out.append(
-                    {
-                        "日付": sdate,
-                        "回戦": f"{rno}回戦" if rno else gid,
-                        "順位": f"{int(rk_v)}着" if pd.notna(rk_v) else "—",
-                        "素点": f"{int(sc_v):,}" if pd.notna(sc_v) else "—",
-                        "pt": f"{float(pt_v):+.1f}"
-                        if pd.notna(pt_v)
-                        else "0.0",
-                    }
-                )
-
-    if game_rows_out:
-        g_df = pd.DataFrame(game_rows_out).iloc[::-1].head(20)
-        st.dataframe(g_df, hide_index=True, width="stretch")
-    else:
-        st.caption("半荘履歴はありません。")
-
-    st.markdown("**和了傾向・役一覧**")
-    if callable(parse_win_detail_stats):
-        try:
-            w_stats = parse_win_detail_stats(all_data)
-            if isinstance(w_stats, dict) and target_player in w_stats:
-                st.json(w_stats[target_player])
-        except Exception:
-            pass
-
-    if callable(parse_yaku_stats):
-        try:
-            y_stats = parse_yaku_stats(all_data, player=target_player)
-            if isinstance(y_stats, pd.DataFrame) and not y_stats.empty:
-                st.dataframe(
-                    y_stats.head(15), hide_index=True, width="stretch"
-                )
-        except Exception:
-            pass
+    _render_player_win_and_yaku_summary(ctx, target_player)
 
 
 def render_player_page(ctx: dict):
@@ -276,10 +283,15 @@ def render_player_page(ctx: dict):
                 st.rerun()
 
     st.subheader("登録済みプレイヤー（タップ／クリックで個人成績を表示）")
-    players = [str(p).strip() for p in parse_players(all_data) if str(p).strip()]
+    players = [
+        str(p).strip() for p in parse_players(all_data) if str(p).strip()
+    ]
 
     if players:
-        if (
+        # ウィジェット生成前にリセットフラグを反映する
+        if st.session_state.pop("reset_player_selector_flag", False):
+            st.session_state["player_manage_selector"] = None
+        elif (
             "player_manage_selector" in st.session_state
             and st.session_state["player_manage_selector"] not in players
         ):
