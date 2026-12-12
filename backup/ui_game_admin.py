@@ -21,33 +21,6 @@ def render_latest_data_sync_bar(ctx: dict, key_suffix: str):
                 st.rerun()
 
 
-def _reset_session_and_win_states(session_id: int | None):
-    keys_to_clear = [
-        k
-        for k in st.session_state.keys()
-        if k.startswith("table_players_")
-        or k.startswith("applied_table_")
-        or k.startswith("reset_scores_")
-        or k.startswith("saving_game_")
-        or k.startswith("score_100_")
-        or k.startswith("pt_manual_")
-        or k.startswith("pt_override_")
-        or k.startswith("session_members_")
-    ]
-    for k in keys_to_clear:
-        st.session_state.pop(k, None)
-
-    st.session_state.pop("session_manager_select", None)
-    st.session_state.pop("pending_session_select", None)
-    st.session_state.pop("win_last_candidate_sig", None)
-    st.session_state["win_player_seg"] = None
-    st.session_state["win_player_other_select"] = "— 並んでいる人から選ぶ —"
-    st.session_state["win_loser_other_select"] = "— 並んでいる人から選ぶ —"
-    st.session_state["win_reset_requested"] = True
-    if session_id is not None:
-        st.session_state.pop(f"pick_four_{session_id}", None)
-
-
 def render_player_page(ctx: dict):
     active_book = ctx["active_book"]
     all_data = ctx["all_data"]
@@ -126,54 +99,78 @@ def render_session_page(ctx: dict):
         session_options = {f"{d} (ID:{sid})": sid for sid, d in sessions}
         option_labels = list(session_options.keys())
 
-        if (
-            "session_manager_select" not in st.session_state
-            or st.session_state["session_manager_select"] not in session_options
-        ):
+        if st.session_state.pop("session_manager_cleared_by_end_day", False):
+            st.session_state["session_manager_select"] = None
+        elif "session_manager_select" not in st.session_state:
             st.session_state["session_manager_select"] = (
                 default_session_label or option_labels[0]
             )
+        elif (
+            st.session_state["session_manager_select"] is not None
+            and st.session_state["session_manager_select"] not in session_options
+        ):
+            st.session_state["session_manager_select"] = None
 
         selected_label = st.selectbox(
             "対局日を選択",
             option_labels,
+            index=None,
+            placeholder="対局日を選択してください（未選択）",
             key="session_manager_select",
         )
-        session_id = session_options[selected_label]
 
-        players = parse_players(all_data)
-        current_members = parse_session_players(all_data, session_id)
-
-        if not players:
-            st.warning("先に「プレイヤー管理」からプレイヤーを登録してください")
-        else:
-            members = st.multiselect(
-                "その日の参加者（4人 / 8人 / 12人など全員選択可）",
-                players,
-                default=[m for m in current_members if m in players],
-                key=f"session_members_{session_id}",
+        if not selected_label:
+            st.caption(
+                "現在、対局日は未選択状態です。「今日の対局日を作成 / 更新」または上の欄から対局日を選んでください。"
             )
-            if len(members) < 4:
-                st.caption(
-                    f"現在 {len(members)} 人選択中（半荘登録には4人以上必要です）"
-                )
-            elif len(members) > 4:
-                st.caption(
-                    f"現在 {len(members)} 人選択中（半荘登録画面で卓ごとの4人を選べます）"
-                )
+        else:
+            session_id = session_options[selected_label]
+            players = parse_players(all_data)
+            cleared_flag = st.session_state.pop(
+                f"cleared_session_members_{session_id}", False
+            )
+            current_members = (
+                []
+                if cleared_flag
+                else parse_session_players(all_data, session_id)
+            )
+            members_key = f"session_members_{session_id}"
+            if members_key not in st.session_state:
+                st.session_state[members_key] = [
+                    m for m in current_members if m in players
+                ]
 
-            if st.button(
-                "参加者を保存", type="primary", width="stretch"
-            ):
-                add_session_players(session_id, members, book_target=active_book)
-                st.session_state.pop(f"table_players_{session_id}", None)
-                st.session_state.pop(f"applied_table_{session_id}", None)
-                try:
-                    clear_all_caches()
-                except Exception:
-                    pass
-                set_flash("success", "参加者を保存しました")
-                st.rerun()
+            if not players:
+                st.warning("先に「プレイヤー管理」からプレイヤーを登録してください")
+            else:
+                members = st.multiselect(
+                    "その日の参加者（4人 / 8人 / 12人など全員選択可）",
+                    players,
+                    key=members_key,
+                )
+                if len(members) < 4:
+                    st.caption(
+                        f"現在 {len(members)} 人選択中（半荘登録には4人以上必要です）"
+                    )
+                elif len(members) > 4:
+                    st.caption(
+                        f"現在 {len(members)} 人選択中（半荘登録画面で卓ごとの4人を選べます）"
+                    )
+
+                if st.button(
+                    "参加者を保存", type="primary", width="stretch"
+                ):
+                    add_session_players(
+                        session_id, members, book_target=active_book
+                    )
+                    st.session_state.pop(f"table_players_{session_id}", None)
+                    st.session_state.pop(f"applied_table_{session_id}", None)
+                    try:
+                        clear_all_caches()
+                    except Exception:
+                        pass
+                    set_flash("success", "参加者を保存しました")
+                    st.rerun()
     else:
         st.caption("対局日がまだありません。上のボタンから作成してください。")
 
@@ -202,6 +199,26 @@ def render_game_page(ctx: dict):
     parse_games = ctx["parse_games"]
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
+
+    st.markdown(
+        """
+        <style>
+        div[data-testid="stHorizontalBlock"] {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: stretch !important;
+            gap: 0.45rem !important;
+        }
+        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
+            flex: 1 1 0 !important;
+            min-width: 0 !important;
+            width: auto !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
     render_latest_data_sync_bar(ctx, "game_page")
 
@@ -236,18 +253,6 @@ def render_game_page(ctx: dict):
         key="hanchou_session_select",
     )
     session_id = session_options[selected_label]
-
-    if st.button(
-        "本日の対局は終了する",
-        width="stretch",
-        key=f"end_today_session_{session_id}",
-    ):
-        _reset_session_and_win_states(session_id)
-        set_flash(
-            "info",
-            "本日の対局設定をリセットしました（対局日管理・和了登録の設定も初期化）",
-        )
-        st.rerun()
 
     session_members = parse_session_players(all_data, session_id)
     all_registered = parse_players(all_data)
@@ -328,17 +333,17 @@ def render_game_page(ctx: dict):
         if key not in st.session_state:
             st.session_state[key] = 250
 
-    # 2行×2列でコンパクトに配置
+    # 2行×2列で得点入力を配置
     scores_100: dict[str, int] = {}
-    row1_c1, row1_c2 = st.columns(2)
-    row2_c1, row2_c2 = st.columns(2)
-    grid_cells = [row1_c1, row1_c2, row2_c1, row2_c2]
+    row_top = st.columns(2, gap="small")
+    row_bot = st.columns(2, gap="small")
+    cells_2x2 = [row_top[0], row_top[1], row_bot[0], row_bot[1]]
 
     if auto_last:
         first_three = players[:3]
         last_one = players[3]
         for idx, p in enumerate(first_three):
-            with grid_cells[idx]:
+            with cells_2x2[idx]:
                 val = st.number_input(
                     p,
                     min_value=-200,
@@ -350,7 +355,7 @@ def render_game_page(ctx: dict):
 
         rem_100 = int(1000 - sum(scores_100.values()))
         scores_100[last_one] = rem_100
-        with grid_cells[3]:
+        with cells_2x2[3]:
             st.number_input(
                 f"{last_one}（自動）",
                 min_value=-500,
@@ -367,7 +372,7 @@ def render_game_page(ctx: dict):
             )
     else:
         for idx, p in enumerate(players):
-            with grid_cells[idx]:
+            with cells_2x2[idx]:
                 val = st.number_input(
                     p,
                     min_value=-200,
@@ -459,7 +464,7 @@ def render_game_page(ctx: dict):
         )
 
         if manual_pt_mode:
-            st.caption("各プレイヤーのptを直接入力できます（通常は合計0になるように調整）")
+            st.caption("各プレイヤーのptを直接入力できます")
             m_cols = st.columns(2)
             override_map: dict[str, int] = {}
             for idx, r in enumerate(computed_results):
@@ -590,6 +595,37 @@ def render_game_page(ctx: dict):
                 st.rerun()
 
     st.divider()
+    st.markdown(
+        """
+        <style>
+        div[data-testid="stElementContainer"]:has(#end-today-game-btn-marker) + div[data-testid="stElementContainer"] button {
+            background-color: #eef4fb !important;
+            color: #1e3a5f !important;
+            border: 1px solid #93b5d9 !important;
+        }
+        div[data-testid="stElementContainer"]:has(#end-today-game-btn-marker) + div[data-testid="stElementContainer"] button:hover {
+            background-color: #dce8f7 !important;
+            color: #152a45 !important;
+            border-color: #6f9bc9 !important;
+        }
+        </style>
+        <div id="end-today-game-btn-marker"></div>
+        """,
+        unsafe_allow_html=True,
+    )
+    if st.button(
+        "本日の対局は終了する",
+        type="secondary",
+        width="stretch",
+        key=f"end_today_session_{session_id}",
+    ):
+        st.session_state["end_day_reset_requested"] = True
+        set_flash(
+            "info",
+            "本日の対局を終了し、対局日管理・和了登録の設定をリセットしました",
+        )
+        st.rerun()
+
     st.subheader("成績表")
 
     try:

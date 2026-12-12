@@ -169,17 +169,13 @@ def render_win_page(ctx: dict):
             display: flex !important;
             flex-direction: row !important;
             flex-wrap: nowrap !important;
-            align-items: flex-start !important;
-            gap: 0.25rem !important;
-            width: 100% !important;
+            align-items: stretch !important;
+            gap: 0.35rem !important;
         }
         div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
             flex: 1 1 0 !important;
             min-width: 0 !important;
             width: auto !important;
-        }
-        div[data-testid="stVerticalBlock"] > div {
-            gap: 0.08rem !important;
         }
         div[data-testid="stCheckbox"] label,
         div[data-testid="stRadio"] label,
@@ -208,6 +204,12 @@ def render_win_page(ctx: dict):
             padding-right: 0.22rem !important;
             min-height: 1.55rem !important;
             min-width: 0 !important;
+        }
+        div[data-testid="stSegmentedControl"] button:disabled {
+            opacity: 0.38 !important;
+            background-color: #e5e7eb !important;
+            color: #6b7280 !important;
+            cursor: not-allowed !important;
         }
         div[data-testid="stCheckbox"] {
             min-height: 1.25rem !important;
@@ -300,15 +302,19 @@ def render_win_page(ctx: dict):
             f"{d} (ID:{sid})": sid for sid, d in sessions
         }
         labels = list(session_options.keys())
-        default_idx = (
-            labels.index(default_session_label)
-            if default_session_label in labels
-            else 0
-        )
+        if "win_session_select" not in st.session_state:
+            default_idx = (
+                labels.index(default_session_label)
+                if default_session_label in labels
+                else 0
+            )
+            st.session_state["win_session_select"] = labels[default_idx]
+        elif st.session_state["win_session_select"] not in labels:
+            st.session_state["win_session_select"] = "記録しない（通算扱い）"
+
         selected_ses_label = st.selectbox(
             "対局日",
             labels,
-            index=default_idx,
             label_visibility="collapsed",
             key="win_session_select",
         )
@@ -338,7 +344,6 @@ def render_win_page(ctx: dict):
     )
     ctx["default_win_player"] = primary_players[0]
 
-    # ロック解除・再接続でセッション再読み込みが走っても、既に選んだ和了者は保持する
     candidate_sig = (session_id, tuple(primary_players))
     if st.session_state.get("win_last_candidate_sig") != candidate_sig:
         st.session_state["win_last_candidate_sig"] = candidate_sig
@@ -403,7 +408,6 @@ def render_win_page(ctx: dict):
         if not hand_type:
             hand_type = "門前"
 
-    selected: dict[str, int] = {}
     has_chitoitsu = bool(
         st.session_state.get("quick_chk_七対子")
         or st.session_state.get("quick_chk_チートイツ")
@@ -479,81 +483,84 @@ def render_win_page(ctx: dict):
     else:
         fu_val = int(fu_choice)
 
-    loser = None
-    if win_type == "ロン":
-        st.caption("放銃者")
-        loser_primary = [p for p in primary_players if p != player]
-        loser_extra = [
-            p
-            for p in all_players
-            if p != player and p not in loser_primary
-        ]
-        if loser_primary:
-            if st.session_state.get("win_loser_seg") not in loser_primary:
-                st.session_state["win_loser_seg"] = loser_primary[0]
-            picked_loser = st.segmented_control(
-                "放銃者",
-                loser_primary,
-                default=loser_primary[0],
-                label_visibility="collapsed",
-                key="win_loser_seg",
-            )
+    is_tsumo = win_type == "ツモ"
+    st.caption("放銃者（ツモ時は選択不可）" if is_tsumo else "放銃者")
+    loser_primary = [p for p in primary_players if p != player]
+    loser_extra = [
+        p
+        for p in all_players
+        if p != player and p not in loser_primary
+    ]
+    loser: str | None = None
+
+    if loser_primary:
+        if st.session_state.get("win_loser_seg") not in loser_primary:
+            st.session_state["win_loser_seg"] = loser_primary[0]
+        picked_loser = st.segmented_control(
+            "放銃者",
+            loser_primary,
+            default=loser_primary[0],
+            disabled=is_tsumo,
+            label_visibility="collapsed",
+            key="win_loser_seg",
+        )
+        if not is_tsumo:
             loser = picked_loser or loser_primary[0]
-            if loser_extra:
-                other_loser = st.selectbox(
-                    "放銃者：その他の人（例外）",
-                    ["— 並んでいる人から選ぶ —"] + loser_extra,
-                    label_visibility="collapsed",
-                    key="win_loser_other_select",
-                )
-                if other_loser != "— 並んでいる人から選ぶ —":
-                    loser = other_loser
-        elif loser_extra:
-            loser = st.selectbox(
-                "放銃者",
-                loser_extra,
+        if loser_extra:
+            other_loser = st.selectbox(
+                "放銃者：その他の人（例外）",
+                ["— 並んでいる人から選ぶ —"] + loser_extra,
+                disabled=is_tsumo,
                 label_visibility="collapsed",
-                key="win_loser_fallback_select",
+                key="win_loser_other_select",
             )
-        else:
-            st.error("放銃者を選択できる他のプレイヤーがいません")
+            if not is_tsumo and other_loser != "— 並んでいる人から選ぶ —":
+                loser = other_loser
+    elif loser_extra:
+        other_loser = st.selectbox(
+            "放銃者",
+            ["— 並んでいる人から選ぶ —"] + loser_extra,
+            disabled=is_tsumo,
+            label_visibility="collapsed",
+            key="win_loser_fallback_select",
+        )
+        if not is_tsumo and other_loser != "— 並んでいる人から選ぶ —":
+            loser = other_loser
 
     st.divider()
 
-    # ドラは「ドラ」のみ、1〜5と6〜（手入力）
+    selected: dict[str, int] = {}
     dora_quick_options = ["0", "1", "2", "3", "4", "5", "6〜"]
-    dora_col, _ = st.columns([2.2, 1.0])
-    with dora_col:
-        st.caption("ドラ")
-        choice_key = "dora_choice_ドラ"
-        custom_key = "dora_custom_ドラ"
-        d_choice = st.segmented_control(
-            "ドラ",
-            dora_quick_options,
-            default="0",
-            label_visibility="collapsed",
-            key=choice_key,
-        )
-        if not d_choice:
-            d_choice = "0"
+    st.caption("ドラ")
+    choice_key = "dora_choice_ドラ"
+    custom_key = "dora_custom_ドラ"
+    d_choice = st.segmented_control(
+        "ドラ",
+        dora_quick_options,
+        default="0",
+        label_visibility="collapsed",
+        key=choice_key,
+    )
+    if not d_choice:
+        d_choice = "0"
 
-        if d_choice == "6〜":
-            d_cnt = int(
-                st.number_input(
-                    "ドラ枚数",
-                    min_value=6,
-                    max_value=24,
-                    value=6,
-                    step=1,
-                    label_visibility="collapsed",
-                    key=custom_key,
-                )
+    if d_choice == "6〜":
+        d_cnt = int(
+            st.number_input(
+                "ドラ枚数",
+                min_value=6,
+                max_value=24,
+                value=6,
+                step=1,
+                label_visibility="collapsed",
+                key=custom_key,
             )
-        else:
-            d_cnt = int(d_choice)
+        )
+    else:
+        d_cnt = int(d_choice)
 
-        if d_cnt > 0:
-            selected["ドラ"] = d_cnt
+    if d_cnt > 0:
+        selected["ドラ"] = d_cnt
 
     all_yaku_names = (
         set(yaku_df["役名"].dropna().astype(str).str.strip().tolist())

@@ -10,6 +10,15 @@ from db_gsheet import (
 DORA_NAMES = {"ドラ", "赤ドラ", "裏ドラ"}
 
 
+def _normalize_yaku_name(raw_name: str) -> str:
+    clean = str(raw_name or "").strip()
+    if not clean:
+        return ""
+    if clean in DORA_NAMES:
+        return "ドラ"
+    return clean
+
+
 def parse_players(all_data):
     rows = all_data.get("players", [])
     return [r[0].strip() for r in rows[1:] if r and r[0].strip()]
@@ -338,12 +347,16 @@ def parse_recent_wins(
     event_rows = all_data.get("win_events", [])
     yaku_rows = all_data.get("win_yaku", [])
 
-    yaku_by_win = {}
+    yaku_by_win: dict[str, dict[str, int]] = {}
     for r in yaku_rows[1:]:
         if len(r) >= 3 and r[0].strip():
             wid = r[0].strip()
-            cnt = _safe_int(r[2], 1)
-            yaku_by_win.setdefault(wid, []).append((r[1].strip(), cnt))
+            y_name = _normalize_yaku_name(r[1])
+            if not y_name:
+                continue
+            cnt = _safe_int(r[2], 1) or 1
+            win_y_map = yaku_by_win.setdefault(wid, {})
+            win_y_map[y_name] = win_y_map.get(y_name, 0) + cnt
 
     items = []
     for r in reversed(event_rows[1:]):
@@ -376,7 +389,7 @@ def parse_recent_wins(
                 "hand_type": hand_type,
                 "fu": fu_val,
                 "han": han_val,
-                "yaku_list": yaku_by_win.get(wid, []),
+                "yaku_list": list(yaku_by_win.get(wid, {}).items()),
             }
         )
         if len(items) >= limit:
@@ -402,7 +415,6 @@ def _session_game_id_set(all_data, session_id):
 def parse_all_player_stats_extended(
     all_data, players, allowed_game_ids=None, include_daily_summary: bool = False
 ):
-    """全プレイヤー分の拡張成績を1パスで集計（必要に応じて日次合計ptも合算）"""
     rows = all_data.get("game_results", [])
     allowed_set = set(allowed_game_ids) if allowed_game_ids is not None else None
 
@@ -632,13 +644,13 @@ def parse_yaku_stats(all_data, player, session_id=None):
                     continue
             target_ids.add(r[0].strip())
 
-    result = {}
+    result: dict[str, int] = {}
     for r in yaku_rows[1:]:
         if len(r) < 3 or r[0].strip() not in target_ids:
             continue
-        y_name = r[1].strip()
+        y_name = _normalize_yaku_name(r[1])
         cnt = _safe_int(r[2], 1)
-        if y_name:
+        if y_name and cnt is not None:
             result[y_name] = result.get(y_name, 0) + cnt
 
     return sorted(result.items(), key=lambda x: x[1], reverse=True)
@@ -734,10 +746,6 @@ def build_style_win_summary(
     allowed_game_ids=None,
     include_daily_summary: bool = False,
 ) -> list[dict]:
-    """
-    打ち方の傾向（門前/鳴き、ツモ/ロン、ドラ平均、主な役）と
-    成績（半荘数・累計pt・平均順位・1着率・4着率）をまとめたサマリリストを返す。
-    """
     ext_stats = parse_all_player_stats_extended(
         all_data,
         players,
@@ -755,15 +763,11 @@ def build_style_win_summary(
 
         total_wins = wd["total_wins"]
         denom = max(total_wins, 1)
-        dora_total = (
-            yaku_map.get("ドラ", 0)
-            + yaku_map.get("赤ドラ", 0)
-            + yaku_map.get("裏ドラ", 0)
-        )
+        dora_total = yaku_map.get("ドラ", 0)
         top_yaku = [
             f"{name}({cnt})"
             for name, cnt in yaku_list
-            if name not in DORA_NAMES
+            if name not in DORA_NAMES and name != "ドラ"
         ][:5]
 
         summary_rows.append(

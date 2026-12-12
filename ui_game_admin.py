@@ -21,6 +21,213 @@ def render_latest_data_sync_bar(ctx: dict, key_suffix: str):
                 st.rerun()
 
 
+def _render_player_personal_stats(ctx: dict, target_player: str):
+    all_data = ctx["all_data"]
+    parse_all_player_stats_extended = ctx.get("parse_all_player_stats_extended")
+    parse_games_detail_for_session_ids = ctx.get("parse_games_detail_for_session_ids")
+    parse_win_detail_stats = ctx.get("parse_win_detail_stats")
+    parse_yaku_stats = ctx.get("parse_yaku_stats")
+
+    st.markdown("---")
+    hdr_col, close_col = st.columns([3, 1])
+    with hdr_col:
+        st.subheader(f"📊 {target_player} の個人成績")
+    with close_col:
+        if st.button("閉じる", key="close_player_stats_btn", width="stretch"):
+            st.session_state["selected_player_detail"] = None
+            st.rerun()
+
+    ext_stats = None
+    if callable(parse_all_player_stats_extended):
+        try:
+            ext_stats = parse_all_player_stats_extended(all_data)
+        except Exception:
+            ext_stats = None
+
+    player_row = None
+    if isinstance(ext_stats, pd.DataFrame) and not ext_stats.empty:
+        name_col = (
+            "プレイヤー"
+            if "プレイヤー" in ext_stats.columns
+            else ("player" if "player" in ext_stats.columns else None)
+        )
+        if name_col:
+            matched = ext_stats[ext_stats[name_col].astype(str) == target_player]
+            if not matched.empty:
+                player_row = matched.iloc[0].to_dict()
+
+    if player_row:
+        pt_val = pd.to_numeric(
+            player_row.get("累計pt", player_row.get("total_pt", 0)),
+            errors="coerce",
+        )
+        games_val = pd.to_numeric(
+            player_row.get("半荘数", player_row.get("games", 0)),
+            errors="coerce",
+        )
+        avg_rank_val = pd.to_numeric(
+            player_row.get("平均順位", player_row.get("avg_rank", 0)),
+            errors="coerce",
+        )
+        first_rate_val = pd.to_numeric(
+            player_row.get("1着率(%)", player_row.get("top_rate", 0)),
+            errors="coerce",
+        )
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric(
+            "累計pt",
+            f"{float(pt_val):+.1f}" if pd.notna(pt_val) else "0.0",
+        )
+        m2.metric(
+            "半荘数",
+            f"{int(games_val)}" if pd.notna(games_val) else "0",
+        )
+        m3.metric(
+            "平均順位",
+            f"{float(avg_rank_val):.2f}"
+            if pd.notna(avg_rank_val) and float(avg_rank_val) > 0
+            else "—",
+        )
+        m4.metric(
+            "1着率",
+            f"{float(first_rate_val):.1f}%"
+            if pd.notna(first_rate_val)
+            else "—",
+        )
+
+        extra_items = {
+            k: v
+            for k, v in player_row.items()
+            if k
+            not in {
+                "プレイヤー",
+                "player",
+                "累計pt",
+                "total_pt",
+                "半荘数",
+                "games",
+                "平均順位",
+                "avg_rank",
+                "1着率(%)",
+                "top_rate",
+            }
+            and pd.notna(v)
+        }
+        if extra_items:
+            with st.expander("詳細指標一覧", expanded=False):
+                detail_df = pd.DataFrame(
+                    [{"項目": k, "値": v} for k, v in extra_items.items()]
+                )
+                st.dataframe(detail_df, hide_index=True, width="stretch")
+    else:
+        p_records = []
+        for row in all_data.get("game_results", [])[1:]:
+            if len(row) >= 5 and str(row[1]).strip() == target_player:
+                sc = pd.to_numeric(row[2], errors="coerce")
+                rk = pd.to_numeric(row[3], errors="coerce")
+                pt = pd.to_numeric(row[4], errors="coerce")
+                p_records.append(
+                    {
+                        "score": int(sc) if pd.notna(sc) else 0,
+                        "rank": int(rk) if pd.notna(rk) else 0,
+                        "pt": float(pt) if pd.notna(pt) else 0.0,
+                    }
+                )
+        if p_records:
+            tot_pt = sum(x["pt"] for x in p_records)
+            g_cnt = len(p_records)
+            ranks = [x["rank"] for x in p_records if x["rank"] > 0]
+            avg_r = sum(ranks) / len(ranks) if ranks else 0.0
+            first_cnt = sum(1 for r in ranks if r == 1)
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("累計pt", f"{tot_pt:+.1f}")
+            m2.metric("半荘数", f"{g_cnt}")
+            m3.metric("平均順位", f"{avg_r:.2f}" if ranks else "—")
+            m4.metric(
+                "1着率",
+                f"{first_cnt / len(ranks) * 100:.1f}%" if ranks else "—",
+            )
+        else:
+            st.caption("まだ半荘成績データがありません。")
+
+    st.markdown("**半荘別成績（直近順）**")
+    game_rows_out = []
+    if callable(parse_games_detail_for_session_ids):
+        try:
+            sessions_list = ctx.get("sessions", [])
+            all_sids = [sid for sid, _ in sessions_list]
+            detail_df = parse_games_detail_for_session_ids(all_data, all_sids)
+            if isinstance(detail_df, pd.DataFrame) and not detail_df.empty:
+                p_col = (
+                    "プレイヤー"
+                    if "プレイヤー" in detail_df.columns
+                    else ("player" if "player" in detail_df.columns else None)
+                )
+                if p_col:
+                    sub = detail_df[detail_df[p_col].astype(str) == target_player]
+                    for _, r in sub.iterrows():
+                        game_rows_out.append(r.to_dict())
+        except Exception:
+            game_rows_out = []
+
+    if not game_rows_out:
+        game_meta = {}
+        for row in all_data.get("games", [])[1:]:
+            if len(row) >= 3:
+                game_meta[str(row[0]).strip()] = (
+                    str(row[1]).strip(),
+                    str(row[2]).strip(),
+                )
+        session_dates = {}
+        for row in all_data.get("sessions", [])[1:]:
+            if len(row) >= 2:
+                session_dates[str(row[0]).strip()] = str(row[1]).strip()
+
+        for row in all_data.get("game_results", [])[1:]:
+            if len(row) >= 5 and str(row[1]).strip() == target_player:
+                gid = str(row[0]).strip()
+                sid, rno = game_meta.get(gid, ("", ""))
+                sdate = session_dates.get(sid, "")
+                sc_v = pd.to_numeric(row[2], errors="coerce")
+                rk_v = pd.to_numeric(row[3], errors="coerce")
+                pt_v = pd.to_numeric(row[4], errors="coerce")
+                game_rows_out.append(
+                    {
+                        "日付": sdate,
+                        "回戦": f"{rno}回戦" if rno else gid,
+                        "順位": f"{int(rk_v)}着" if pd.notna(rk_v) else "—",
+                        "素点": f"{int(sc_v):,}" if pd.notna(sc_v) else "—",
+                        "pt": f"{float(pt_v):+.1f}"
+                        if pd.notna(pt_v)
+                        else "0.0",
+                    }
+                )
+
+    if game_rows_out:
+        g_df = pd.DataFrame(game_rows_out).iloc[::-1].head(20)
+        st.dataframe(g_df, hide_index=True, width="stretch")
+    else:
+        st.caption("半荘履歴はありません。")
+
+    st.markdown("**和了傾向・役一覧**")
+    if callable(parse_win_detail_stats):
+        try:
+            w_stats = parse_win_detail_stats(all_data)
+            if isinstance(w_stats, dict) and target_player in w_stats:
+                st.json(w_stats[target_player])
+        except Exception:
+            pass
+
+    if callable(parse_yaku_stats):
+        try:
+            y_stats = parse_yaku_stats(all_data, player=target_player)
+            if isinstance(y_stats, pd.DataFrame) and not y_stats.empty:
+                st.dataframe(y_stats.head(15), hide_index=True, width="stretch")
+        except Exception:
+            pass
+
+
 def render_player_page(ctx: dict):
     active_book = ctx["active_book"]
     all_data = ctx["all_data"]
@@ -49,11 +256,31 @@ def render_player_page(ctx: dict):
                 set_flash("success", f"「{name_clean}」を追加しました")
                 st.rerun()
 
-    st.subheader("登録済みプレイヤー")
+    st.subheader("登録済みプレイヤー（クリックで個人成績を表示）")
     players = parse_players(all_data)
+    selected_p = st.session_state.get("selected_player_detail")
+
     if players:
         for idx, p in enumerate(players, start=1):
-            st.write(f"{idx}. {p}")
+            is_selected = selected_p == p
+            btn_label = (
+                f"{idx}. {p}  {'▼ 表示中' if is_selected else '▶ 成績を見る'}"
+            )
+            if st.button(
+                btn_label,
+                key=f"player_detail_btn_{idx}_{p}",
+                type="primary" if is_selected else "secondary",
+                width="stretch",
+            ):
+                if is_selected:
+                    st.session_state["selected_player_detail"] = None
+                else:
+                    st.session_state["selected_player_detail"] = p
+                st.rerun()
+
+        active_detail_player = st.session_state.get("selected_player_detail")
+        if active_detail_player and active_detail_player in players:
+            _render_player_personal_stats(ctx, active_detail_player)
     else:
         st.caption("まだプレイヤーが登録されていません。")
 
@@ -299,7 +526,9 @@ def render_game_page(ctx: dict):
     players = st.session_state[table_key]
 
     should_reset_scores = st.session_state.pop(reset_scores_flag_key, False)
-    if should_reset_scores or st.session_state.get(last_applied_key) != tuple(players):
+    if should_reset_scores or st.session_state.get(last_applied_key) != tuple(
+        players
+    ):
         for p in players:
             st.session_state[f"score_100_{session_id}_{p}"] = 250
         st.session_state[last_applied_key] = tuple(players)
@@ -333,7 +562,6 @@ def render_game_page(ctx: dict):
         if key not in st.session_state:
             st.session_state[key] = 250
 
-    # 2行×2列で得点入力を配置
     scores_100: dict[str, int] = {}
     row_top = st.columns(2, gap="small")
     row_bot = st.columns(2, gap="small")
