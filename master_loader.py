@@ -1,23 +1,24 @@
-import streamlit as st
+from pathlib import Path
 import pandas as pd
 
-@st.cache_data
-def load_yaku_master():
+BASE_DIR = Path(__file__).resolve().parent
+YAKU_CSV_PATH = BASE_DIR / "master" / "yaku_table.csv"
 
-    df = pd.read_csv(
-        "master/yaku_table.csv",
-        encoding="utf-8"
-    )
 
-    required = [
-        "カテゴリ",
-        "役名"
-    ]
+def load_yaku_master() -> pd.DataFrame:
+    if not YAKU_CSV_PATH.exists():
+        return pd.DataFrame(columns=["役名", "カテゴリ", "門前", "鳴き"])
 
-    for col in required:
-        if col not in df.columns:
-            raise ValueError(
-                f"{col}列がありません"
-            )
+    for enc in ("utf-8-sig", "utf-8", "cp932", "shift_jis"):
+        try:
+            df = pd.read_csv(YAKU_CSV_PATH, encoding=enc)
+            if df is not None and not df.empty:
+                return df
+        except UnicodeDecodeError:
+            continue
+        except pd.errors.EmptyDataError:
+            return pd.DataFrame(columns=["役名", "カテゴリ", "門前", "鳴き"])
+        except Exception:
+            continue
 
-    return df
+    return pd.DataFrame(columns=["役名", "カテゴリ", "門前", "鳴き"])
