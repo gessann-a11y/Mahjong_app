@@ -117,7 +117,6 @@ MENU_PAGES = [
     "点数一覧",
 ]
 
-# ドラは「ドラ」に統一
 DORA_YAKU = ["ドラ"]
 SPECIAL_YAKU = ["役牌", "ドラ"]
 FU_PRESETS = ["20", "25", "30", "40", "50", "その他"]
@@ -135,10 +134,6 @@ QUICK_YAKU_CANDIDATES = [
 
 
 def round_goshu_rokunyuu(val_1000_unit: float) -> int:
-    """
-    1000点単位の数値に対して5捨6入を行う。
-    小数第1位が 6 以上なら切り上げ、5 以下は切り捨て。
-    """
     tenths = int(round(float(val_1000_unit) * 10.0))
     sign = 1 if tenths >= 0 else -1
     abs_tenths = abs(tenths)
@@ -150,7 +145,6 @@ def round_goshu_rokunyuu(val_1000_unit: float) -> int:
 
 
 def round_score_to_1000(score: int) -> int:
-    """素点を1000点単位で5捨6入する（例: 14,600 -> 15,000, 14,500 -> 14,000）"""
     return round_goshu_rokunyuu(int(score) / 1000.0) * 1000
 
 
@@ -160,9 +154,6 @@ def calc_points(
     attacker: str | None = None,
     tobi_awarded_count: int = 0,
 ) -> list[dict]:
-    """
-    2〜4位は素点を1000点単位で5捨6入してから計算し、1位は2〜4位のpt合計のマイナスで算出する。
-    """
     try:
         raw_rows = _db_calc_points(
             scores,
@@ -237,9 +228,6 @@ def calc_points(
     return rows_out
 
 
-# ------------------------
-# 日付・キャッシュ・通知・翻数・点数計算ヘルパー
-# ------------------------
 def get_today_jst_str() -> str:
     return datetime.now(JST).date().isoformat()
 
@@ -963,9 +951,6 @@ def _save_win_unified(
     han=None,
     book_target: str = DEFAULT_BOOK_NAME,
 ):
-    """
-    赤ドラ・裏ドラを「ドラ」へ合算して保存するラッパー。
-    """
     normalized_selected: dict[str, int] = {}
     for k, v in dict(selected).items():
         y_key = (
@@ -1025,8 +1010,6 @@ def reset_win_form_state(default_player: str | None = None):
     st.session_state["win_player_other_select"] = "— 並んでいる人から選ぶ —"
     st.session_state["win_loser_other_select"] = "— 並んでいる人から選ぶ —"
     st.session_state["win_han_manual_chk"] = False
-
-    # 和了者はデフォルト未選択状態に戻す
     st.session_state["win_player_seg"] = None
 
 
@@ -1047,6 +1030,7 @@ if st.session_state.pop("end_day_reset_requested", False):
         "tobi_no_award_",
         "tie_order_",
         "auto_last_",
+        "del_game_select_",
         "yaku_chk_",
         "quick_chk_",
         "dora_chk_",
@@ -1062,6 +1046,7 @@ if st.session_state.pop("end_day_reset_requested", False):
         "session_manager_select",
         "pending_session_select",
         "hanchou_session_select",
+        "confirm_delete_game",
         "win_last_candidate_sig",
         "win_player_seg",
         "win_player_other_select",
@@ -1083,7 +1068,7 @@ if st.session_state.pop("end_day_reset_requested", False):
     for ek in exact_keys_to_clear:
         st.session_state.pop(ek, None)
 
-    # 対局日管理の「対局日を選択」を未選択状態にし、その日の参加者を空白化するフラグを立てる
+    st.session_state["end_day_game_reset_flag"] = True
     st.session_state["session_manager_select"] = None
     st.session_state["session_manager_cleared_by_end_day"] = True
     for sid_item, _ in parse_sessions(
@@ -1094,7 +1079,6 @@ if st.session_state.pop("end_day_reset_requested", False):
         st.session_state[f"cleared_session_members_{sid_item}"] = True
         st.session_state[f"session_members_{sid_item}"] = []
 
-    # 和了登録の対局日を「記録しない（通算扱い）」に設定
     st.session_state["win_session_select"] = "記録しない（通算扱い）"
 
 

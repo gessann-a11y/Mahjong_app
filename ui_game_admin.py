@@ -48,7 +48,9 @@ def _render_player_win_and_yaku_summary(ctx: dict, target_player: str):
             w_player = str(row[1]).strip()
             w_type = str(row[3]).strip()
             loser = str(row[4]).strip()
-            han_raw = pd.to_numeric(row[8], errors="coerce") if len(row) >= 9 else None
+            han_raw = (
+                pd.to_numeric(row[8], errors="coerce") if len(row) >= 9 else None
+            )
 
             if w_player == target_player:
                 if wid:
@@ -63,7 +65,9 @@ def _render_player_win_and_yaku_summary(ctx: dict, target_player: str):
             if loser == target_player:
                 deal_in_cnt += 1
 
-    total_wins = len(player_win_ids) if player_win_ids else (tsumo_cnt + ron_cnt)
+    total_wins = (
+        len(player_win_ids) if player_win_ids else (tsumo_cnt + ron_cnt)
+    )
     avg_han = (sum(han_list) / len(han_list)) if han_list else None
 
     if total_wins > 0 or deal_in_cnt > 0:
@@ -71,7 +75,9 @@ def _render_player_win_and_yaku_summary(ctx: dict, target_player: str):
         w1.metric("和了回数", f"{total_wins}")
         w2.metric("ツモ / ロン", f"{tsumo_cnt} / {ron_cnt}")
         w3.metric("放銃回数", f"{deal_in_cnt}")
-        w4.metric("平均翻数", f"{avg_han:.1f}翻" if avg_han is not None else "—")
+        w4.metric(
+            "平均翻数", f"{avg_han:.1f}翻" if avg_han is not None else "—"
+        )
 
     yaku_counts: dict[str, int] = {}
     for row in win_yaku_rows:
@@ -82,18 +88,23 @@ def _render_player_win_and_yaku_summary(ctx: dict, target_player: str):
                 continue
             if y_name in {"赤ドラ", "裏ドラ"}:
                 y_name = "ドラ"
-            cnt_val = pd.to_numeric(row[2], errors="coerce") if len(row) >= 3 else 1
-            cnt_i = int(cnt_val) if pd.notna(cnt_val) and int(cnt_val) > 0 else 1
+            cnt_val = (
+                pd.to_numeric(row[2], errors="coerce") if len(row) >= 3 else 1
+            )
+            cnt_i = (
+                int(cnt_val) if pd.notna(cnt_val) and int(cnt_val) > 0 else 1
+            )
             yaku_counts[y_name] = yaku_counts.get(y_name, 0) + cnt_i
 
     if yaku_counts:
-        y_sorted = sorted(yaku_counts.items(), key=lambda x: x[1], reverse=True)
+        y_sorted = sorted(
+            yaku_counts.items(), key=lambda x: x[1], reverse=True
+        )
         y_df = pd.DataFrame(
             [{"役名": k, "回数": v} for k, v in y_sorted],
         )
         st.dataframe(y_df, hide_index=True, width="stretch")
     else:
-        # 既存ヘルパーからのフォールバック
         rendered_any = False
         if callable(parse_win_detail_stats):
             try:
@@ -108,7 +119,9 @@ def _render_player_win_and_yaku_summary(ctx: dict, target_player: str):
             try:
                 y_stats = parse_yaku_stats(all_data, player=target_player)
                 if isinstance(y_stats, pd.DataFrame) and not y_stats.empty:
-                    st.dataframe(y_stats.head(15), hide_index=True, width="stretch")
+                    st.dataframe(
+                        y_stats.head(15), hide_index=True, width="stretch"
+                    )
                     rendered_any = True
             except Exception:
                 pass
@@ -288,7 +301,6 @@ def render_player_page(ctx: dict):
     ]
 
     if players:
-        # ウィジェット生成前にリセットフラグを反映する
         if st.session_state.pop("reset_player_selector_flag", False):
             st.session_state["player_manage_selector"] = None
         elif (
@@ -456,6 +468,28 @@ def render_game_page(ctx: dict):
     parse_games = ctx["parse_games"]
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
+
+    # 本日の対局終了フラグが残っている場合、半荘登録の全設定・状態を初期化
+    if st.session_state.pop("end_day_game_reset_flag", False):
+        game_prefixes = (
+            "table_players_",
+            "applied_table_",
+            "reset_scores_",
+            "saving_game_",
+            "score_100_",
+            "pt_manual_",
+            "pt_override_",
+            "pick_four_",
+            "tobi_attacker_",
+            "tobi_no_award_",
+            "tie_order_",
+            "auto_last_",
+            "del_game_select_",
+        )
+        for k in list(st.session_state.keys()):
+            if any(k.startswith(pfx) for pfx in game_prefixes):
+                st.session_state.pop(k, None)
+        st.session_state.pop("confirm_delete_game", None)
 
     st.markdown(
         """
@@ -880,7 +914,7 @@ def render_game_page(ctx: dict):
         st.session_state["end_day_reset_requested"] = True
         set_flash(
             "info",
-            "本日の対局を終了し、対局日管理・和了登録の設定をリセットしました",
+            "本日の対局を終了し、各種設定をリセットしました",
         )
         st.rerun()
 
