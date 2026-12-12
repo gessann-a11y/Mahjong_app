@@ -6,6 +6,7 @@ from ui_game_admin import render_latest_data_sync_bar
 
 
 EXCLUDED_SINGLE_HONORS = {"白", "發", "発", "中"}
+DORA_ALIAS_NAMES = {"ドラ", "赤ドラ", "裏ドラ"}
 CHITOITSU_NAMES = {"七対子", "チートイツ"}
 RIICHI_PRIORITY_ORDER = [
     "リーチ",
@@ -47,6 +48,8 @@ def _extract_row_han(row: pd.Series, hand_type: str) -> int | None:
 
 def _normalize_yaku_display_name(raw_name: str, existing_names: set[str]) -> str:
     clean = str(raw_name).strip()
+    if clean in DORA_ALIAS_NAMES:
+        return "ドラ"
     if clean == "平和" and "ピンフ" in existing_names:
         return "ピンフ"
     return clean
@@ -106,15 +109,17 @@ def _resolve_target_fu_preset(
 
     if has_chitoitsu and "25" in available_presets:
         return "25"
-    if has_pinfu and win_type == "ツモ" and "20" in available_presets:
-        return "20"
 
     if hand_type == "鳴き":
         desired = "30"
-    elif win_type == "ロン":
-        desired = "40"
-    else:
+    elif has_pinfu and win_type == "ツモ":
+        desired = "20"
+    elif has_pinfu and win_type == "ロン":
         desired = "30"
+    elif win_type == "ツモ":
+        desired = "30"
+    else:
+        desired = "40"
 
     if desired in available_presets:
         return desired
@@ -130,7 +135,6 @@ def render_win_page(ctx: dict):
     default_session_label = ctx["default_session_label"]
     all_data = ctx["all_data"]
     yaku_df = ctx["yaku_df"]
-    dora_yaku = ctx["dora_yaku"]
     special_yaku = ctx["special_yaku"]
     fu_presets = ctx["fu_presets"]
     quick_yaku_candidates = ctx["quick_yaku_candidates"]
@@ -148,6 +152,8 @@ def render_win_page(ctx: dict):
     save_win_fn = ctx.get("save_win")
     if not callable(save_win_fn):
         from db_gsheet import save_win as save_win_fn
+
+    dora_names = ["ドラ"]
 
     st.markdown(
         """
@@ -332,11 +338,17 @@ def render_win_page(ctx: dict):
     )
     ctx["default_win_player"] = primary_players[0]
 
+    # ロック解除・再接続でセッション再読み込みが走っても、既に選んだ和了者は保持する
     candidate_sig = (session_id, tuple(primary_players))
     if st.session_state.get("win_last_candidate_sig") != candidate_sig:
         st.session_state["win_last_candidate_sig"] = candidate_sig
-        st.session_state["win_player_seg"] = primary_players[0]
-        st.session_state["win_player_other_select"] = "— 並んでいる人から選ぶ —"
+        if st.session_state.get("win_player_seg") not in primary_players:
+            st.session_state["win_player_seg"] = None
+        if "win_player_other_select" not in st.session_state:
+            st.session_state["win_player_other_select"] = "— 並んでいる人から選ぶ —"
+
+    if "win_player_seg" not in st.session_state:
+        st.session_state["win_player_seg"] = None
 
     other_players_pool = [
         p for p in all_players if p not in primary_players
@@ -345,19 +357,17 @@ def render_win_page(ctx: dict):
     picked_primary = st.segmented_control(
         "和了者",
         primary_players,
-        default=primary_players[0],
+        default=None,
         label_visibility="collapsed",
         key="win_player_seg",
     )
-    if not picked_primary:
-        picked_primary = primary_players[0]
 
     exception_candidates = (
         other_players_pool
         if other_players_pool
         else [p for p in all_players if p != picked_primary]
     )
-    player = picked_primary
+    player: str | None = picked_primary
     if exception_candidates:
         other_choice = st.selectbox(
             "その他の人（例外）",
@@ -367,6 +377,9 @@ def render_win_page(ctx: dict):
         )
         if other_choice != "— 並んでいる人から選ぶ —":
             player = other_choice
+
+    if not player:
+        st.caption("▲ 和了者を選択してください（未選択）")
 
     wt_col, ht_col = st.columns(2)
     with wt_col:
@@ -390,6 +403,82 @@ def render_win_page(ctx: dict):
         if not hand_type:
             hand_type = "門前"
 
+    selected: dict[str, int] = {}
+    has_chitoitsu = bool(
+        st.session_state.get("quick_chk_七対子")
+        or st.session_state.get("quick_chk_チートイツ")
+        or any(
+            k.startswith("yaku_chk_")
+            and ("七対子" in k or "チートイツ" in k)
+            and st.session_state.get(k)
+            for k in st.session_state
+        )
+    )
+    has_pinfu = bool(
+        st.session_state.get("quick_chk_ピンフ")
+        or st.session_state.get("quick_chk_平和")
+        or any(
+            k.startswith("yaku_chk_")
+            and ("ピンフ" in k or "平和" in k)
+            and st.session_state.get(k)
+            for k in st.session_state
+        )
+    )
+    probe_selected = {}
+    if has_chitoitsu:
+        probe_selected["七対子"] = 1
+    if has_pinfu:
+        probe_selected["ピンフ"] = 1
+
+    effective_fu_presets = [
+        p for p in fu_presets if (has_chitoitsu or str(p).strip() != "25")
+    ]
+    if not effective_fu_presets:
+        effective_fu_presets = list(fu_presets)
+
+    auto_fu_target = _resolve_target_fu_preset(
+        selected=probe_selected,
+        win_type=win_type,
+        hand_type=hand_type,
+        available_presets=effective_fu_presets,
+    )
+    rule_sig = (win_type, hand_type, has_chitoitsu, has_pinfu)
+    prev_rule_sig = st.session_state.get("win_fu_rule_sig")
+    if prev_rule_sig != rule_sig:
+        st.session_state["win_fu_rule_sig"] = rule_sig
+        if st.session_state.get("win_fu_preset") != "その他":
+            st.session_state["win_fu_preset"] = auto_fu_target
+    elif (
+        st.session_state.get("win_fu_preset") not in effective_fu_presets
+        and st.session_state.get("win_fu_preset") != "その他"
+    ):
+        st.session_state["win_fu_preset"] = auto_fu_target
+
+    st.caption(f"符（自動判定：{auto_fu_target}符）")
+    fu_choice = st.segmented_control(
+        "符",
+        effective_fu_presets,
+        default=auto_fu_target,
+        label_visibility="collapsed",
+        key="win_fu_preset",
+    )
+    if not fu_choice:
+        fu_choice = auto_fu_target
+
+    if fu_choice == "その他":
+        fu_val = int(
+            st.number_input(
+                "符（手入力）",
+                min_value=20,
+                max_value=200,
+                value=60,
+                step=10,
+                key="win_fu_custom",
+            )
+        )
+    else:
+        fu_val = int(fu_choice)
+
     loser = None
     if win_type == "ロン":
         st.caption("放銃者")
@@ -400,6 +489,8 @@ def render_win_page(ctx: dict):
             if p != player and p not in loser_primary
         ]
         if loser_primary:
+            if st.session_state.get("win_loser_seg") not in loser_primary:
+                st.session_state["win_loser_seg"] = loser_primary[0]
             picked_loser = st.segmented_control(
                 "放銃者",
                 loser_primary,
@@ -428,42 +519,41 @@ def render_win_page(ctx: dict):
             st.error("放銃者を選択できる他のプレイヤーがいません")
 
     st.divider()
-    selected: dict[str, int] = {}
-    count_quick_options = ["0", "1", "2", "3", "4〜"]
 
-    d_cols = st.columns(3)
-    for col, d_name in zip(d_cols, dora_yaku):
-        with col:
-            st.caption(d_name)
-            choice_key = f"dora_choice_{d_name}"
-            custom_key = f"dora_custom_{d_name}"
-            d_choice = st.segmented_control(
-                d_name,
-                count_quick_options,
-                default="0",
-                label_visibility="collapsed",
-                key=choice_key,
-            )
-            if not d_choice:
-                d_choice = "0"
+    # ドラは「ドラ」のみ、1〜5と6〜（手入力）
+    dora_quick_options = ["0", "1", "2", "3", "4", "5", "6〜"]
+    dora_col, _ = st.columns([2.2, 1.0])
+    with dora_col:
+        st.caption("ドラ")
+        choice_key = "dora_choice_ドラ"
+        custom_key = "dora_custom_ドラ"
+        d_choice = st.segmented_control(
+            "ドラ",
+            dora_quick_options,
+            default="0",
+            label_visibility="collapsed",
+            key=choice_key,
+        )
+        if not d_choice:
+            d_choice = "0"
 
-            if d_choice == "4〜":
-                d_cnt = int(
-                    st.number_input(
-                        f"{d_name}枚数",
-                        min_value=4,
-                        max_value=20,
-                        value=4,
-                        step=1,
-                        label_visibility="collapsed",
-                        key=custom_key,
-                    )
+        if d_choice == "6〜":
+            d_cnt = int(
+                st.number_input(
+                    "ドラ枚数",
+                    min_value=6,
+                    max_value=24,
+                    value=6,
+                    step=1,
+                    label_visibility="collapsed",
+                    key=custom_key,
                 )
-            else:
-                d_cnt = int(d_choice)
+            )
+        else:
+            d_cnt = int(d_choice)
 
-            if d_cnt > 0:
-                selected[d_name] = d_cnt
+        if d_cnt > 0:
+            selected["ドラ"] = d_cnt
 
     all_yaku_names = (
         set(yaku_df["役名"].dropna().astype(str).str.strip().tolist())
@@ -476,7 +566,7 @@ def render_win_page(ctx: dict):
         r_clean = _normalize_yaku_display_name(r_name, all_yaku_names)
         if (
             r_clean in all_yaku_names
-            and r_clean not in dora_yaku
+            and r_clean not in DORA_ALIAS_NAMES
             and r_clean not in EXCLUDED_SINGLE_HONORS
             and r_clean not in riichi_ordered
         ):
@@ -487,7 +577,7 @@ def render_win_page(ctx: dict):
         q_clean = _normalize_yaku_display_name(q, all_yaku_names)
         if (
             q_clean in all_yaku_names
-            and q_clean not in dora_yaku
+            and q_clean not in DORA_ALIAS_NAMES
             and q_clean not in EXCLUDED_SINGLE_HONORS
             and q_clean not in riichi_ordered
             and q_clean not in quick_ordered
@@ -499,7 +589,7 @@ def render_win_page(ctx: dict):
         p_clean = _normalize_yaku_display_name(p_name, all_yaku_names)
         if (
             p_clean in all_yaku_names
-            and p_clean not in dora_yaku
+            and p_clean not in DORA_ALIAS_NAMES
             and p_clean not in EXCLUDED_SINGLE_HONORS
             and p_clean not in riichi_ordered
             and p_clean not in quick_ordered
@@ -518,12 +608,12 @@ def render_win_page(ctx: dict):
     if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns:
         for _, row in yaku_df.iterrows():
             raw_y = str(row.get("役名", "")).strip()
-            if not raw_y or raw_y in EXCLUDED_SINGLE_HONORS:
+            if not raw_y or raw_y in EXCLUDED_SINGLE_HONORS or raw_y in DORA_ALIAS_NAMES:
                 continue
             y_name = _normalize_yaku_display_name(raw_y, all_yaku_names)
             if (
                 not y_name
-                or y_name in dora_yaku
+                or y_name in DORA_ALIAS_NAMES
                 or y_name in EXCLUDED_SINGLE_HONORS
                 or y_name in already_picked
             ):
@@ -563,6 +653,7 @@ def render_win_page(ctx: dict):
         + han3_tail_names
     )
 
+    yakuhai_options = ["0", "1", "2", "3", "4〜"]
     if consolidated_names:
         c_cols = st.columns(3)
         for i, name in enumerate(consolidated_names):
@@ -571,7 +662,7 @@ def render_win_page(ctx: dict):
                 target_col.caption(name)
                 yh_choice = target_col.segmented_control(
                     name,
-                    count_quick_options,
+                    yakuhai_options,
                     default="0",
                     label_visibility="collapsed",
                     key="yakuhai_choice_quick",
@@ -616,7 +707,7 @@ def render_win_page(ctx: dict):
         categories = list(yaku_df["カテゴリ"].dropna().unique())
         excluded_from_cat = (
             set(consolidated_names)
-            | set(dora_yaku)
+            | DORA_ALIAS_NAMES
             | EXCLUDED_SINGLE_HONORS
             | {"平和"}
         )
@@ -644,6 +735,7 @@ def render_win_page(ctx: dict):
                     if (
                         not name
                         or name in EXCLUDED_SINGLE_HONORS
+                        or name in DORA_ALIAS_NAMES
                         or name in selected
                     ):
                         continue
@@ -689,83 +781,21 @@ def render_win_page(ctx: dict):
             )
         )
 
-    st.divider()
-
-    has_chitoitsu = any(k in CHITOITSU_NAMES for k in selected.keys())
-    has_pinfu = "ピンフ" in selected
-    effective_fu_presets = [
-        p for p in fu_presets if (has_chitoitsu or str(p).strip() != "25")
-    ]
-    if not effective_fu_presets:
-        effective_fu_presets = list(fu_presets)
-
-    rule_sig = (win_type, hand_type, has_chitoitsu, has_pinfu)
-    prev_rule_sig = st.session_state.get("win_fu_rule_sig")
-    current_preset_state = st.session_state.get("win_fu_preset")
-
-    if prev_rule_sig != rule_sig:
-        st.session_state["win_fu_rule_sig"] = rule_sig
-        if current_preset_state != "その他":
-            st.session_state["win_fu_preset"] = _resolve_target_fu_preset(
-                selected=selected,
-                win_type=win_type,
-                hand_type=hand_type,
-                available_presets=effective_fu_presets,
-            )
-    elif (
-        current_preset_state not in effective_fu_presets
-        and current_preset_state != "その他"
-    ):
-        st.session_state["win_fu_preset"] = _resolve_target_fu_preset(
-            selected=selected,
-            win_type=win_type,
-            hand_type=hand_type,
-            available_presets=effective_fu_presets,
-        )
-
-    default_fu_choice = _resolve_target_fu_preset(
-        selected=selected,
-        win_type=win_type,
-        hand_type=hand_type,
-        available_presets=effective_fu_presets,
-    )
-
-    fu_choice = st.segmented_control(
-        "符",
-        effective_fu_presets,
-        default=default_fu_choice,
-        label_visibility="collapsed",
-        key="win_fu_preset",
-    )
-    if not fu_choice:
-        fu_choice = default_fu_choice
-
-    if fu_choice == "その他":
-        fu_val = int(
-            st.number_input(
-                "符（手入力）",
-                min_value=20,
-                max_value=200,
-                value=60,
-                step=10,
-                key="win_fu_custom",
-            )
-        )
-    else:
-        fu_val = int(fu_choice)
-
     base_auto_han = calc_auto_han_from_master(
         yaku_df, selected, hand_type=hand_type
     )
     extra_manual_han = 0
 
     if manual_yaku_name:
-        if manual_yaku_name in selected:
+        norm_manual = _normalize_yaku_display_name(
+            manual_yaku_name, all_yaku_names
+        )
+        if norm_manual in selected and norm_manual != "ドラ":
             prev_han_from_master = (
                 _extract_row_han(
                     yaku_df[
                         yaku_df["役名"].astype(str).str.strip()
-                        == manual_yaku_name
+                        == norm_manual
                     ].iloc[0],
                     hand_type,
                 )
@@ -775,15 +805,18 @@ def render_win_page(ctx: dict):
                     and "役名" in yaku_df.columns
                     and not yaku_df[
                         yaku_df["役名"].astype(str).str.strip()
-                        == manual_yaku_name
+                        == norm_manual
                     ].empty
                 )
                 else 0
             )
-            selected[manual_yaku_name] = manual_yaku_han
+            selected[norm_manual] = manual_yaku_han
             extra_manual_han += manual_yaku_han - (prev_han_from_master or 0)
+        elif norm_manual == "ドラ":
+            selected["ドラ"] = selected.get("ドラ", 0) + manual_yaku_han
+            extra_manual_han += manual_yaku_han
         else:
-            selected[manual_yaku_name] = manual_yaku_han
+            selected[norm_manual] = manual_yaku_han
             extra_manual_han += manual_yaku_han
 
     han_val = max(1, base_auto_han + extra_manual_han)
@@ -803,6 +836,7 @@ def render_win_page(ctx: dict):
             hand_type=hand_type,
         )
 
+    player_disp = player if player else "未選択"
     method_label = (
         f"ロン→{loser}" if (win_type == "ロン" and loser) else win_type
     )
@@ -815,7 +849,7 @@ def render_win_page(ctx: dict):
         else "役未選択"
     )
     meta_line = (
-        f"【{player}】{method_label}／{hand_type}｜"
+        f"【{player_disp}】{method_label}／{hand_type}｜"
         f"{yaku_summary}（{han_val}翻 {fu_val}符）"
     )
 
@@ -832,8 +866,10 @@ def render_win_page(ctx: dict):
         width="stretch",
         disabled=bool(st.session_state.get("submitting_win", False)),
     ):
-        non_dora_selected = [k for k in selected if k not in dora_yaku]
-        if not selected:
+        non_dora_selected = [k for k in selected if k not in dora_names]
+        if not player:
+            st.error("和了者を選択してください")
+        elif not selected:
             st.error("役を選択してください")
         elif not non_dora_selected:
             st.error("ドラ以外の役を1つ以上選択してください")
@@ -870,6 +906,7 @@ def render_win_page(ctx: dict):
 
                 st.session_state["win_reset_requested"] = True
                 st.session_state.pending_win = None
+                st.session_state["scroll_top_requested"] = True
                 try:
                     clear_all_caches()
                 except Exception:
@@ -930,7 +967,10 @@ def render_win_page(ctx: dict):
         if recent_wins:
             for w in recent_wins:
                 y_text = "、".join(
-                    f"{yn}×{yc}" if yn in special_yaku else yn
+                    f"{_normalize_yaku_display_name(yn, all_yaku_names)}×{yc}"
+                    if _normalize_yaku_display_name(yn, all_yaku_names)
+                    in special_yaku
+                    else _normalize_yaku_display_name(yn, all_yaku_names)
                     for yn, yc in w["yaku_list"]
                 )
                 method_text = (

@@ -1,10 +1,12 @@
 import html
+import math
 import pandas as pd
 import streamlit as st
 from ui_game_admin import render_latest_data_sync_bar
 
 
 EXCLUDED_SINGLE_HONORS = {"白", "發", "発", "中"}
+CHITOITSU_NAMES = {"七対子", "チートイツ"}
 RIICHI_PRIORITY_ORDER = [
     "リーチ",
     "立直",
@@ -50,6 +52,78 @@ def _normalize_yaku_display_name(raw_name: str, existing_names: set[str]) -> str
     return clean
 
 
+def _fallback_score_summary(han: int, fu: int, win_type: str, hand_type: str) -> str:
+    h = max(1, int(han))
+    f_raw = max(20, int(fu))
+    is_tsumo = str(win_type) == "ツモ"
+    is_menzen = str(hand_type) == "門前"
+
+    if f_raw == 20 and h < 2:
+        return "20符は2翻以上"
+    if f_raw == 20 and h == 2 and not (is_tsumo and is_menzen):
+        return "20符2翻は門前ツモのみ"
+    if f_raw == 25 and h < 2:
+        return "25符は2翻以上"
+
+    def _up100(x: float) -> int:
+        return int(math.ceil(x / 100.0) * 100)
+
+    if h >= 13:
+        ko_ron, ko_tk, ko_to, oya_ron, oya_ta = 32000, 8000, 16000, 48000, 16000
+    elif h >= 11:
+        ko_ron, ko_tk, ko_to, oya_ron, oya_ta = 24000, 6000, 12000, 36000, 12000
+    elif h >= 8:
+        ko_ron, ko_tk, ko_to, oya_ron, oya_ta = 16000, 4000, 8000, 24000, 8000
+    elif h >= 6:
+        ko_ron, ko_tk, ko_to, oya_ron, oya_ta = 12000, 3000, 6000, 18000, 6000
+    elif h == 5:
+        ko_ron, ko_tk, ko_to, oya_ron, oya_ta = 8000, 2000, 4000, 12000, 4000
+    else:
+        eff_fu = 25 if f_raw == 25 else int(math.ceil(f_raw / 10.0) * 10)
+        base = eff_fu * (2 ** (h + 2))
+        if base >= 2000:
+            ko_ron, ko_tk, ko_to, oya_ron, oya_ta = 8000, 2000, 4000, 12000, 4000
+        else:
+            ko_ron = _up100(base * 4)
+            ko_tk = _up100(base)
+            ko_to = _up100(base * 2)
+            oya_ron = _up100(base * 6)
+            oya_ta = _up100(base * 2)
+
+    if is_tsumo:
+        return f"子 {ko_tk}/{ko_to} ｜ 親 {oya_ta}オール"
+    return f"子 {ko_ron} ｜ 親 {oya_ron}"
+
+
+def _resolve_target_fu_preset(
+    selected: dict[str, int],
+    win_type: str,
+    hand_type: str,
+    available_presets: list[str],
+) -> str:
+    has_chitoitsu = any(k in CHITOITSU_NAMES for k in selected.keys())
+    has_pinfu = "ピンフ" in selected
+
+    if has_chitoitsu and "25" in available_presets:
+        return "25"
+    if has_pinfu and win_type == "ツモ" and "20" in available_presets:
+        return "20"
+
+    if hand_type == "鳴き":
+        desired = "30"
+    elif win_type == "ロン":
+        desired = "40"
+    else:
+        desired = "30"
+
+    if desired in available_presets:
+        return desired
+    for fallback in ("30", "40", "20", "50"):
+        if fallback in available_presets:
+            return fallback
+    return available_presets[0] if available_presets else "30"
+
+
 def render_win_page(ctx: dict):
     active_book = ctx["active_book"]
     sessions = ctx["sessions"]
@@ -61,6 +135,7 @@ def render_win_page(ctx: dict):
     fu_presets = ctx["fu_presets"]
     quick_yaku_candidates = ctx["quick_yaku_candidates"]
     calc_auto_han_from_master = ctx["calc_auto_han_from_master"]
+    calc_score_summary_fn = ctx.get("calculate_mahjong_score_summary")
     run_with_retry = ctx.get("run_with_retry")
     enqueue_failed_write = ctx.get("enqueue_failed_write")
     delete_win = ctx["delete_win"]
@@ -79,7 +154,7 @@ def render_win_page(ctx: dict):
         <style>
         .block-container {
             padding-top: 0.45rem !important;
-            padding-bottom: 9.5rem !important;
+            padding-bottom: 10.5rem !important;
             padding-left: 0.45rem !important;
             padding-right: 0.45rem !important;
             max-width: 100% !important;
@@ -150,22 +225,22 @@ def render_win_page(ctx: dict):
             position: fixed !important;
             left: 0 !important;
             right: 0 !important;
-            bottom: 4.2rem !important;
+            bottom: 3.6rem !important;
             z-index: 999 !important;
             background-color: #ffffff !important;
-            padding: 0.3rem 0.65rem 0.28rem 0.65rem !important;
+            padding: 0.35rem 0.65rem 0.35rem 0.65rem !important;
             height: auto !important;
-            min-height: 2.1rem !important;
-            max-height: 45vh !important;
-            overflow-y: auto !important;
-            border-top: 1px solid rgba(49, 51, 63, 0.2);
+            min-height: 2.5rem !important;
+            max-height: none !important;
+            overflow: visible !important;
+            border-top: 1px solid rgba(49, 51, 63, 0.25);
             box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.08);
         }
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) > div,
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) [data-testid="stMarkdownContainer"] {
             background-color: #ffffff !important;
             height: auto !important;
-            min-height: 1.85rem !important;
+            min-height: 2.1rem !important;
             max-height: none !important;
             overflow: visible !important;
         }
@@ -176,14 +251,14 @@ def render_win_page(ctx: dict):
             bottom: 0 !important;
             z-index: 999 !important;
             background-color: #ffffff !important;
-            padding: 0.2rem 0.65rem calc(0.4rem + env(safe-area-inset-bottom)) 0.65rem !important;
+            padding: 0.2rem 0.65rem calc(0.35rem + env(safe-area-inset-bottom)) 0.65rem !important;
         }
         .win-live-mini-bar {
             display: block !important;
             font-size: 0.72rem !important;
-            line-height: 1.25 !important;
+            line-height: 1.3 !important;
             height: auto !important;
-            min-height: 1.5rem !important;
+            min-height: 2.0rem !important;
             max-height: none !important;
             color: #111827 !important;
             background-color: #ffffff !important;
@@ -191,6 +266,13 @@ def render_win_page(ctx: dict):
             overflow-wrap: anywhere !important;
             word-break: break-word !important;
             overflow: visible !important;
+        }
+        .win-live-score-line {
+            display: block !important;
+            margin-top: 0.12rem !important;
+            font-size: 0.8rem !important;
+            font-weight: 700 !important;
+            color: #0f172a !important;
         }
         </style>
         """,
@@ -250,7 +332,6 @@ def render_win_page(ctx: dict):
     )
     ctx["default_win_player"] = primary_players[0]
 
-    # 半荘登録で選んだ卓の4人（または対局日候補）が切り替わったら和了者も先頭へ同期
     candidate_sig = (session_id, tuple(primary_players))
     if st.session_state.get("win_last_candidate_sig") != candidate_sig:
         st.session_state["win_last_candidate_sig"] = candidate_sig
@@ -610,15 +691,54 @@ def render_win_page(ctx: dict):
 
     st.divider()
 
+    has_chitoitsu = any(k in CHITOITSU_NAMES for k in selected.keys())
+    has_pinfu = "ピンフ" in selected
+    effective_fu_presets = [
+        p for p in fu_presets if (has_chitoitsu or str(p).strip() != "25")
+    ]
+    if not effective_fu_presets:
+        effective_fu_presets = list(fu_presets)
+
+    rule_sig = (win_type, hand_type, has_chitoitsu, has_pinfu)
+    prev_rule_sig = st.session_state.get("win_fu_rule_sig")
+    current_preset_state = st.session_state.get("win_fu_preset")
+
+    if prev_rule_sig != rule_sig:
+        st.session_state["win_fu_rule_sig"] = rule_sig
+        if current_preset_state != "その他":
+            st.session_state["win_fu_preset"] = _resolve_target_fu_preset(
+                selected=selected,
+                win_type=win_type,
+                hand_type=hand_type,
+                available_presets=effective_fu_presets,
+            )
+    elif (
+        current_preset_state not in effective_fu_presets
+        and current_preset_state != "その他"
+    ):
+        st.session_state["win_fu_preset"] = _resolve_target_fu_preset(
+            selected=selected,
+            win_type=win_type,
+            hand_type=hand_type,
+            available_presets=effective_fu_presets,
+        )
+
+    default_fu_choice = _resolve_target_fu_preset(
+        selected=selected,
+        win_type=win_type,
+        hand_type=hand_type,
+        available_presets=effective_fu_presets,
+    )
+
     fu_choice = st.segmented_control(
         "符",
-        fu_presets,
-        default="30",
+        effective_fu_presets,
+        default=default_fu_choice,
         label_visibility="collapsed",
         key="win_fu_preset",
     )
     if not fu_choice:
-        fu_choice = "30"
+        fu_choice = default_fu_choice
 
     if fu_choice == "その他":
         fu_val = int(
@@ -668,6 +788,21 @@ def render_win_page(ctx: dict):
 
     han_val = max(1, base_auto_han + extra_manual_han)
 
+    if callable(calc_score_summary_fn):
+        score_text = calc_score_summary_fn(
+            han=han_val,
+            fu=fu_val,
+            win_type=win_type,
+            hand_type=hand_type,
+        )
+    else:
+        score_text = _fallback_score_summary(
+            han=han_val,
+            fu=fu_val,
+            win_type=win_type,
+            hand_type=hand_type,
+        )
+
     method_label = (
         f"ロン→{loser}" if (win_type == "ロン" and loser) else win_type
     )
@@ -679,13 +814,16 @@ def render_win_page(ctx: dict):
         if selected
         else "役未選択"
     )
-    live_summary_text = (
+    meta_line = (
         f"【{player}】{method_label}／{hand_type}｜"
         f"{yaku_summary}（{han_val}翻 {fu_val}符）"
     )
 
     st.markdown(
-        f'<div id="sticky-win-submit-anchor" class="win-live-mini-bar">{html.escape(live_summary_text)}</div>',
+        f'<div id="sticky-win-submit-anchor" class="win-live-mini-bar">'
+        f'<span>{html.escape(meta_line)}</span>'
+        f'<span class="win-live-score-line">点数：{html.escape(score_text)}</span>'
+        f'</div>',
         unsafe_allow_html=True,
     )
     if st.button(
