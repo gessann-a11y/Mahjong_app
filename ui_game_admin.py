@@ -200,6 +200,26 @@ def render_game_page(ctx: dict):
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
 
+    st.markdown(
+        """
+        <style>
+        div[data-testid="stHorizontalBlock"] {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: stretch !important;
+            gap: 0.45rem !important;
+        }
+        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
+            flex: 1 1 0 !important;
+            min-width: 0 !important;
+            width: auto !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
     render_latest_data_sync_bar(ctx, "game_page")
 
     if not sessions:
@@ -313,22 +333,17 @@ def render_game_page(ctx: dict):
         if key not in st.session_state:
             st.session_state[key] = 250
 
-    # 2行×2列で確実に配置
+    # 2行×2列で得点入力を配置
     scores_100: dict[str, int] = {}
-    grid_row_1 = st.columns(2, gap="small")
-    grid_row_2 = st.columns(2, gap="small")
-    grid_cells = [
-        grid_row_1[0],
-        grid_row_1[1],
-        grid_row_2[0],
-        grid_row_2[1],
-    ]
+    row_top = st.columns(2, gap="small")
+    row_bot = st.columns(2, gap="small")
+    cells_2x2 = [row_top[0], row_top[1], row_bot[0], row_bot[1]]
 
     if auto_last:
         first_three = players[:3]
         last_one = players[3]
         for idx, p in enumerate(first_three):
-            with grid_cells[idx]:
+            with cells_2x2[idx]:
                 val = st.number_input(
                     p,
                     min_value=-200,
@@ -340,7 +355,7 @@ def render_game_page(ctx: dict):
 
         rem_100 = int(1000 - sum(scores_100.values()))
         scores_100[last_one] = rem_100
-        with grid_cells[3]:
+        with cells_2x2[3]:
             st.number_input(
                 f"{last_one}（自動）",
                 min_value=-500,
@@ -357,7 +372,7 @@ def render_game_page(ctx: dict):
             )
     else:
         for idx, p in enumerate(players):
-            with grid_cells[idx]:
+            with cells_2x2[idx]:
                 val = st.number_input(
                     p,
                     min_value=-200,
@@ -579,7 +594,6 @@ def render_game_page(ctx: dict):
                 )
                 st.rerun()
 
-    # 成績表の直上に「本日の対局は終了する」ボタン（赤以外の落ち着いた色）
     st.divider()
     st.markdown(
         """
