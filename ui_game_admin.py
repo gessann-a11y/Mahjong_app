@@ -1,5 +1,10 @@
+import re
 import pandas as pd
 import streamlit as st
+
+
+def _safe_key(text: str) -> str:
+    return re.sub(r"[^0-9A-Za-z_\u3040-\u30ff\u4e00-\u9fff]", "_", str(text))
 
 
 def render_latest_data_sync_bar(ctx: dict, key_suffix: str):
@@ -13,7 +18,7 @@ def render_latest_data_sync_bar(ctx: dict, key_suffix: str):
             if st.button(
                 "最新データ更新",
                 width="stretch",
-                key=f"sync_latest_{key_suffix}",
+                key=f"sync_latest_{_safe_key(key_suffix)}",
             ):
                 force_refresh_fn(ctx["active_book"])
                 if callable(set_flash):
@@ -24,16 +29,23 @@ def render_latest_data_sync_bar(ctx: dict, key_suffix: str):
 def _render_player_personal_stats(ctx: dict, target_player: str):
     all_data = ctx["all_data"]
     parse_all_player_stats_extended = ctx.get("parse_all_player_stats_extended")
-    parse_games_detail_for_session_ids = ctx.get("parse_games_detail_for_session_ids")
+    parse_games_detail_for_session_ids = ctx.get(
+        "parse_games_detail_for_session_ids"
+    )
     parse_win_detail_stats = ctx.get("parse_win_detail_stats")
     parse_yaku_stats = ctx.get("parse_yaku_stats")
 
-    st.markdown("---")
+    st.divider()
     hdr_col, close_col = st.columns([3, 1])
     with hdr_col:
         st.subheader(f"📊 {target_player} の個人成績")
     with close_col:
-        if st.button("閉じる", key="close_player_stats_btn", width="stretch"):
+        if st.button(
+            "選択解除",
+            key="clear_selected_player_btn",
+            width="stretch",
+        ):
+            st.session_state["player_manage_selector"] = None
             st.session_state["selected_player_detail"] = None
             st.rerun()
 
@@ -52,7 +64,9 @@ def _render_player_personal_stats(ctx: dict, target_player: str):
             else ("player" if "player" in ext_stats.columns else None)
         )
         if name_col:
-            matched = ext_stats[ext_stats[name_col].astype(str) == target_player]
+            matched = ext_stats[
+                ext_stats[name_col].astype(str).str.strip() == target_player
+            ]
             if not matched.empty:
                 player_row = matched.iloc[0].to_dict()
 
@@ -165,7 +179,10 @@ def _render_player_personal_stats(ctx: dict, target_player: str):
                     else ("player" if "player" in detail_df.columns else None)
                 )
                 if p_col:
-                    sub = detail_df[detail_df[p_col].astype(str) == target_player]
+                    sub = detail_df[
+                        detail_df[p_col].astype(str).str.strip()
+                        == target_player
+                    ]
                     for _, r in sub.iterrows():
                         game_rows_out.append(r.to_dict())
         except Exception:
@@ -223,7 +240,9 @@ def _render_player_personal_stats(ctx: dict, target_player: str):
         try:
             y_stats = parse_yaku_stats(all_data, player=target_player)
             if isinstance(y_stats, pd.DataFrame) and not y_stats.empty:
-                st.dataframe(y_stats.head(15), hide_index=True, width="stretch")
+                st.dataframe(
+                    y_stats.head(15), hide_index=True, width="stretch"
+                )
         except Exception:
             pass
 
@@ -256,31 +275,30 @@ def render_player_page(ctx: dict):
                 set_flash("success", f"「{name_clean}」を追加しました")
                 st.rerun()
 
-    st.subheader("登録済みプレイヤー（クリックで個人成績を表示）")
-    players = parse_players(all_data)
-    selected_p = st.session_state.get("selected_player_detail")
+    st.subheader("登録済みプレイヤー（タップ／クリックで個人成績を表示）")
+    players = [str(p).strip() for p in parse_players(all_data) if str(p).strip()]
 
     if players:
-        for idx, p in enumerate(players, start=1):
-            is_selected = selected_p == p
-            btn_label = (
-                f"{idx}. {p}  {'▼ 表示中' if is_selected else '▶ 成績を見る'}"
-            )
-            if st.button(
-                btn_label,
-                key=f"player_detail_btn_{idx}_{p}",
-                type="primary" if is_selected else "secondary",
-                width="stretch",
-            ):
-                if is_selected:
-                    st.session_state["selected_player_detail"] = None
-                else:
-                    st.session_state["selected_player_detail"] = p
-                st.rerun()
+        if (
+            "player_manage_selector" in st.session_state
+            and st.session_state["player_manage_selector"] not in players
+        ):
+            st.session_state["player_manage_selector"] = None
 
-        active_detail_player = st.session_state.get("selected_player_detail")
-        if active_detail_player and active_detail_player in players:
-            _render_player_personal_stats(ctx, active_detail_player)
+        picked_player = st.segmented_control(
+            "プレイヤーを選択",
+            players,
+            selection_mode="single",
+            default=None,
+            label_visibility="collapsed",
+            key="player_manage_selector",
+        )
+        st.session_state["selected_player_detail"] = picked_player
+
+        if picked_player:
+            _render_player_personal_stats(ctx, picked_player)
+        else:
+            st.caption("プレイヤーをタップすると個人成績一覧が表示されます。")
     else:
         st.caption("まだプレイヤーが登録されていません。")
 
