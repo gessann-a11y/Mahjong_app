@@ -21,6 +21,33 @@ def render_latest_data_sync_bar(ctx: dict, key_suffix: str):
                 st.rerun()
 
 
+def _reset_session_and_win_states(session_id: int | None):
+    keys_to_clear = [
+        k
+        for k in st.session_state.keys()
+        if k.startswith("table_players_")
+        or k.startswith("applied_table_")
+        or k.startswith("reset_scores_")
+        or k.startswith("saving_game_")
+        or k.startswith("score_100_")
+        or k.startswith("pt_manual_")
+        or k.startswith("pt_override_")
+        or k.startswith("session_members_")
+    ]
+    for k in keys_to_clear:
+        st.session_state.pop(k, None)
+
+    st.session_state.pop("session_manager_select", None)
+    st.session_state.pop("pending_session_select", None)
+    st.session_state.pop("win_last_candidate_sig", None)
+    st.session_state["win_player_seg"] = None
+    st.session_state["win_player_other_select"] = "— 並んでいる人から選ぶ —"
+    st.session_state["win_loser_other_select"] = "— 並んでいる人から選ぶ —"
+    st.session_state["win_reset_requested"] = True
+    if session_id is not None:
+        st.session_state.pop(f"pick_four_{session_id}", None)
+
+
 def render_player_page(ctx: dict):
     active_book = ctx["active_book"]
     all_data = ctx["all_data"]
@@ -210,6 +237,18 @@ def render_game_page(ctx: dict):
     )
     session_id = session_options[selected_label]
 
+    if st.button(
+        "本日の対局は終了する",
+        width="stretch",
+        key=f"end_today_session_{session_id}",
+    ):
+        _reset_session_and_win_states(session_id)
+        set_flash(
+            "info",
+            "本日の対局設定をリセットしました（対局日管理・和了登録の設定も初期化）",
+        )
+        st.rerun()
+
     session_members = parse_session_players(all_data, session_id)
     all_registered = parse_players(all_data)
     pool = session_members if session_members else all_registered
@@ -274,9 +313,8 @@ def render_game_page(ctx: dict):
             st.session_state[reset_scores_flag_key] = True
             st.rerun()
 
-    st.subheader("半荘結果")
     st.caption(
-        f"100点単位で入力（250 ＝ 25,000点、合計 1000）／ ウマ: {default_uma} ／ 返し: {return_score} ／ 飛び: ±{tobi_penalty}pt"
+        f"100点単位（250＝25,000点、合計1000）／ ウマ:{default_uma} ／ 返し:{return_score} ／ 飛び:±{tobi_penalty}pt"
     )
 
     auto_last = st.checkbox(
@@ -290,15 +328,17 @@ def render_game_page(ctx: dict):
         if key not in st.session_state:
             st.session_state[key] = 250
 
-    scores_100 = {}
+    # 2行×2列でコンパクトに配置
+    scores_100: dict[str, int] = {}
+    row1_c1, row1_c2 = st.columns(2)
+    row2_c1, row2_c2 = st.columns(2)
+    grid_cells = [row1_c1, row1_c2, row2_c1, row2_c2]
+
     if auto_last:
         first_three = players[:3]
         last_one = players[3]
-        col1, col2 = st.columns(2)
-
-        for i, p in enumerate(first_three):
-            target_col = col1 if i % 2 == 0 else col2
-            with target_col:
+        for idx, p in enumerate(first_three):
+            with grid_cells[idx]:
                 val = st.number_input(
                     p,
                     min_value=-200,
@@ -306,17 +346,19 @@ def render_game_page(ctx: dict):
                     step=1,
                     key=f"score_100_{session_id}_{p}",
                 )
-                scores_100[p] = val
+                scores_100[p] = int(val)
 
-        rem_100 = 1000 - sum(scores_100.values())
+        rem_100 = int(1000 - sum(scores_100.values()))
         scores_100[last_one] = rem_100
-
-        with col2:
-            st.metric(
-                label=f"{last_one}（自動計算）",
-                value=f"{rem_100}",
-                delta=f"{rem_100 * 100:,} 点",
-                delta_color="off",
+        with grid_cells[3]:
+            st.number_input(
+                f"{last_one}（自動）",
+                min_value=-500,
+                max_value=2500,
+                value=rem_100,
+                step=1,
+                disabled=True,
+                key=f"score_100_auto_disp_{session_id}_{last_one}",
             )
 
         if rem_100 < -100 or rem_100 > 1200:
@@ -324,10 +366,8 @@ def render_game_page(ctx: dict):
                 f"{last_one} の自動計算値が {rem_100}（{rem_100 * 100:,}点）です。入力値を確認してください。"
             )
     else:
-        col1, col2 = st.columns(2)
-        for i, p in enumerate(players):
-            target_col = col1 if i % 2 == 0 else col2
-            with target_col:
+        for idx, p in enumerate(players):
+            with grid_cells[idx]:
                 val = st.number_input(
                     p,
                     min_value=-200,
@@ -335,16 +375,16 @@ def render_game_page(ctx: dict):
                     step=1,
                     key=f"score_100_{session_id}_{p}",
                 )
-                scores_100[p] = val
+                scores_100[p] = int(val)
 
-    scores = {p: v * 100 for p, v in scores_100.items()}
+    scores = {p: int(v) * 100 for p, v in scores_100.items()}
     total_100 = sum(scores_100.values())
     diff_100 = 1000 - total_100
 
     if total_100 == 1000:
-        st.success(f"現在合計：{total_100}（100,000点 OK）")
+        st.success(f"合計：{total_100}（100,000点 OK）")
     else:
-        st.error(f"現在合計：{total_100}（1000まであと {diff_100:+d}）")
+        st.error(f"合計：{total_100}（1000まであと {diff_100:+d}）")
 
     tobi_players = [p for p, s in scores.items() if s < 0]
     attacker = None
@@ -401,13 +441,58 @@ def render_game_page(ctx: dict):
             for idx, m in zip(indices, ordered_group):
                 rank_order[idx] = m
 
+    computed_results: list[dict] = []
+    final_results: list[dict] = []
+
     if sum(scores.values()) == 100000:
-        preview_rows = calc_points(
+        computed_results = calc_points(
             scores,
             rank_order,
             attacker,
             tobi_awarded_count=tobi_awarded_count,
         )
+
+        manual_pt_mode = st.checkbox(
+            "ptを手入力で修正する",
+            value=False,
+            key=f"pt_manual_mode_{session_id}",
+        )
+
+        if manual_pt_mode:
+            st.caption("各プレイヤーのptを直接入力できます（通常は合計0になるように調整）")
+            m_cols = st.columns(2)
+            override_map: dict[str, int] = {}
+            for idx, r in enumerate(computed_results):
+                p_name = r["player"]
+                auto_pt = int(r["point"])
+                ov_key = f"pt_override_{session_id}_{p_name}"
+                if ov_key not in st.session_state:
+                    st.session_state[ov_key] = auto_pt
+                with m_cols[idx % 2]:
+                    ov_val = st.number_input(
+                        f"{p_name} pt",
+                        min_value=-999,
+                        max_value=999,
+                        step=1,
+                        key=ov_key,
+                    )
+                    override_map[p_name] = int(ov_val)
+
+            pt_sum = sum(override_map.values())
+            if pt_sum != 0:
+                st.warning(f"手入力ptの合計が {pt_sum:+d} です。")
+
+            for r in computed_results:
+                p_name = r["player"]
+                final_results.append(
+                    {
+                        **r,
+                        "point": int(override_map.get(p_name, r["point"])),
+                    }
+                )
+        else:
+            final_results = computed_results
+
         with st.expander("計算プレビュー（順位・pt）", expanded=False):
             prev_df = pd.DataFrame(
                 [
@@ -415,9 +500,9 @@ def render_game_page(ctx: dict):
                         "順位": r["rank"],
                         "プレイヤー": r["player"],
                         "素点": f"{r['score']:,}",
-                        "pt": f"{r['point']:+d}",
+                        "pt": f"{int(r['point']):+d}",
                     }
-                    for r in preview_rows
+                    for r in final_results
                 ]
             )
             st.dataframe(prev_df, hide_index=True, width="stretch")
@@ -433,11 +518,15 @@ def render_game_page(ctx: dict):
             st.error(f"合計点数が {total:,} 点です（100,000点にしてください）")
         else:
             st.session_state[saving_game_key] = True
-            results = calc_points(
-                scores,
-                rank_order,
-                attacker,
-                tobi_awarded_count=tobi_awarded_count,
+            results = (
+                final_results
+                if final_results
+                else calc_points(
+                    scores,
+                    rank_order,
+                    attacker,
+                    tobi_awarded_count=tobi_awarded_count,
+                )
             )
             wrote_ok = False
             round_label_num = ""
@@ -487,6 +576,8 @@ def render_game_page(ctx: dict):
 
             st.session_state[saving_game_key] = False
             st.session_state[reset_scores_flag_key] = True
+            for p_name in players:
+                st.session_state.pop(f"pt_override_{session_id}_{p_name}", None)
             if wrote_ok:
                 try:
                     clear_all_caches()
@@ -521,7 +612,9 @@ def render_game_page(ctx: dict):
             for col, (player, pt) in zip(cols, totals):
                 col.metric(player, f"{pt:+.0f}pt")
     except Exception as e:
-        st.caption(f"成績表の表示をスキップしました（スプレッドシート記録には影響しません: {e}）")
+        st.caption(
+            f"成績表の表示をスキップしました（スプレッドシート記録には影響しません: {e}）"
+        )
 
     st.divider()
     st.subheader("半荘削除")

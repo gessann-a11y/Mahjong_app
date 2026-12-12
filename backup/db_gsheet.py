@@ -549,14 +549,18 @@ def delete_win(win_id, book_target: str | None = None):
 # ポイント計算ロジック
 # ------------------------
 def mahjong_round(value):
-    if value >= 0:
-        integer = int(value)
-        decimal = value - integer
-        return integer + 1 if decimal >= 0.6 else integer
-    abs_value = abs(value)
-    integer = int(abs_value)
-    decimal = abs_value - integer
-    return -(integer + 1) if decimal >= 0.6 else -integer
+    tenths = int(round(float(value) * 10.0))
+    sign = 1 if tenths >= 0 else -1
+    abs_tenths = abs(tenths)
+    integer = abs_tenths // 10
+    decimal_tenths = abs_tenths % 10
+    rounded_abs = integer + 1 if decimal_tenths >= 6 else integer
+    return sign * rounded_abs
+
+
+def round_score_to_1000(score: int) -> int:
+    """素点を1000点単位で5捨6入する（例: 14,600 -> 15,000, 14,500 -> 14,000）"""
+    return mahjong_round(int(score) / 1000.0) * 1000
 
 
 def calc_points(
@@ -574,32 +578,35 @@ def calc_points(
     else:
         items = sorted(scores.items(), key=lambda x: x[1], reverse=True)
 
+    rounded_return = round_score_to_1000(RETURN_SCORE)
     results = []
     total_other = 0
     first_player = None
     first_score = None
 
     for rank, (name, score) in enumerate(items, start=1):
+        sc_int = int(score)
         if rank == 1:
             first_player = name
-            first_score = score
+            first_score = sc_int
             continue
 
-        adjusted_score = mahjong_round(score / 1000) * 1000
-        base = (adjusted_score - RETURN_SCORE) / 1000
-        point = int(base) + uma[rank - 1]
+        rounded_sc = round_score_to_1000(sc_int)
+        base = (rounded_sc - rounded_return) // 1000
+        point = int(base) + int(uma[rank - 1])
         total_other += point
 
         results.append(
             {
                 "player": name,
-                "score": score,
+                "score": sc_int,
                 "rank": rank,
                 "point": point,
             }
         )
 
-    first_point = -total_other
+    # 1位は2〜4位のpt合計のマイナス
+    first_point = int(-total_other)
 
     results.append(
         {

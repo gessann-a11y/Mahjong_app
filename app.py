@@ -28,7 +28,6 @@ from analytics import (
     parse_sessions,
     parse_win_detail_stats,
     parse_yaku_stats,
-    parse_win_detail_stats as _unused_win_detail,
 )
 from db_gsheet import (
     DEFAULT_BOOK_NAME,
@@ -137,9 +136,8 @@ QUICK_YAKU_CANDIDATES = [
 
 def round_goshu_rokunyuu(val_1000_unit: float) -> int:
     """
-    1000点単位の数値（例: -15.4, -14.6）に対して5捨6入を行う。
-    小数第1位が 0.6 以上（6,7,8,9）なら切り上げ、0.5 以下（0,1,2,3,4,5）は切り捨て。
-    浮動小数点誤差を防ぐため 100点単位の整数（10倍値）で判定する。
+    1000点単位の数値に対して5捨6入を行う。
+    小数第1位が 6 以上なら切り上げ、5 以下は切り捨て。
     """
     tenths = int(round(float(val_1000_unit) * 10.0))
     sign = 1 if tenths >= 0 else -1
@@ -151,6 +149,11 @@ def round_goshu_rokunyuu(val_1000_unit: float) -> int:
     return sign * whole
 
 
+def round_score_to_1000(score: int) -> int:
+    """素点を1000点単位で5捨6入する（例: 14,600 -> 15,000, 14,500 -> 14,000）"""
+    return round_goshu_rokunyuu(int(score) / 1000.0) * 1000
+
+
 def calc_points(
     scores: dict[str, int],
     rank_order: list[str],
@@ -158,7 +161,7 @@ def calc_points(
     tobi_awarded_count: int = 0,
 ) -> list[dict]:
     """
-    db_gsheet.calc_points を呼び出しつつ、100点単位の素点差から5捨6入の整合性を担保する。
+    2〜4位は素点を1000点単位で5捨6入してから計算し、1位は2〜4位のpt合計のマイナスで算出する。
     """
     try:
         raw_rows = _db_calc_points(
@@ -179,19 +182,26 @@ def calc_points(
     except Exception:
         pass
 
-    uma_map = {1: 20, 2: 10, 3: -10, 4: -20}
+    uma_list = [20, 10, -10, -20]
     if isinstance(DEFAULT_UMA, (list, tuple)) and len(DEFAULT_UMA) >= 4:
-        uma_map = {i + 1: int(DEFAULT_UMA[i]) for i in range(4)}
+        uma_list = [int(DEFAULT_UMA[i]) for i in range(4)]
 
+    rounded_return = round_score_to_1000(int(RETURN_SCORE))
     rows_out: list[dict] = []
+    total_other = 0
+    first_player = None
+    first_score = None
+
     for idx, p in enumerate(rank_order, start=1):
         sc = int(scores[p])
-        base_pt = round_goshu_rokunyuu((sc - int(RETURN_SCORE)) / 1000.0)
-        pt = base_pt + uma_map.get(idx, 0)
-        if sc < 0:
-            pt -= int(TOBI_PENALTY)
-        if attacker and p == attacker and tobi_awarded_count > 0:
-            pt += int(TOBI_PENALTY) * int(tobi_awarded_count)
+        if idx == 1:
+            first_player = p
+            first_score = sc
+            continue
+        rounded_sc = round_score_to_1000(sc)
+        base_pt = (rounded_sc - rounded_return) // 1000
+        pt = int(base_pt) + uma_list[idx - 1]
+        total_other += pt
         rows_out.append(
             {
                 "player": p,
@@ -200,6 +210,30 @@ def calc_points(
                 "point": int(pt),
             }
         )
+
+    first_point = int(-total_other)
+    rows_out.append(
+        {
+            "player": first_player,
+            "score": first_score,
+            "rank": 1,
+            "point": first_point,
+        }
+    )
+
+    tobi_players = [r["player"] for r in rows_out if int(r["score"]) < 0]
+    if tobi_players:
+        for r in rows_out:
+            if r["player"] in tobi_players:
+                r["point"] = int(r["point"]) - int(TOBI_PENALTY)
+        if attacker and attacker in {r["player"] for r in rows_out}:
+            award_cnt = max(0, min(int(tobi_awarded_count), len(tobi_players)))
+            if award_cnt > 0:
+                for r in rows_out:
+                    if r["player"] == attacker:
+                        r["point"] = int(r["point"]) + int(TOBI_PENALTY) * award_cnt
+
+    rows_out.sort(key=lambda x: x["rank"])
     return rows_out
 
 
@@ -387,7 +421,7 @@ def retry_queued_writes() -> tuple[int, int]:
                 succeeded += 1
             elif kind == "win":
                 run_with_retry(
-                    save_win,
+                    _save_win_unified,
                     entry["player"],
                     entry["selected"],
                     win_type=entry["win_type"],
@@ -934,7 +968,11 @@ def _save_win_unified(
     """
     normalized_selected: dict[str, int] = {}
     for k, v in dict(selected).items():
-        y_key = "ドラ" if str(k).strip() in {"ドラ", "赤ドラ", "裏ドラ"} else str(k).strip()
+        y_key = (
+            "ドラ"
+            if str(k).strip() in {"ドラ", "赤ドラ", "裏ドラ"}
+            else str(k).strip()
+        )
         if not y_key:
             continue
         cnt_i = int(v)
@@ -972,8 +1010,10 @@ def reset_win_form_state(default_player: str | None = None):
             st.session_state[k] = 1
         elif k.startswith("dora_choice_") or k.startswith("yakuhai_choice_"):
             st.session_state[k] = "0"
-        elif k.startswith("dora_custom_") or k.startswith("yakuhai_custom_"):
+        elif k.startswith("dora_custom_"):
             st.session_state[k] = 6
+        elif k.startswith("yakuhai_custom_"):
+            st.session_state[k] = 4
 
     st.session_state["win_manual_yaku_name"] = ""
     st.session_state["win_manual_yaku_han"] = 1
@@ -988,6 +1028,59 @@ def reset_win_form_state(default_player: str | None = None):
 
     # 和了者はデフォルト未選択状態に戻す
     st.session_state["win_player_seg"] = None
+
+
+# ウィジェット生成前に「本日の対局終了」リセットを処理する
+if st.session_state.pop("end_day_reset_requested", False):
+    prefixes_to_clear = (
+        "table_players_",
+        "applied_table_",
+        "reset_scores_",
+        "saving_game_",
+        "score_100_",
+        "pt_manual_",
+        "pt_override_",
+        "session_members_",
+        "pick_four_",
+        "tobi_attacker_",
+        "tobi_no_award_",
+        "tie_order_",
+        "auto_last_",
+        "yaku_chk_",
+        "quick_chk_",
+        "dora_chk_",
+        "yaku_cnt_",
+        "quick_cnt_",
+        "dora_cnt_",
+        "dora_choice_",
+        "yakuhai_choice_",
+        "dora_custom_",
+        "yakuhai_custom_",
+    )
+    exact_keys_to_clear = [
+        "session_manager_select",
+        "pending_session_select",
+        "hanchou_session_select",
+        "win_last_candidate_sig",
+        "win_player_seg",
+        "win_player_other_select",
+        "win_loser_seg",
+        "win_loser_other_select",
+        "win_loser_fallback_select",
+        "win_type_ctrl",
+        "hand_type_ctrl",
+        "win_fu_preset",
+        "win_fu_custom",
+        "win_fu_rule_sig",
+        "win_manual_yaku_name",
+        "win_manual_yaku_han",
+        "win_han_manual_chk",
+    ]
+    for k in list(st.session_state.keys()):
+        if any(k.startswith(pfx) for pfx in prefixes_to_clear):
+            st.session_state.pop(k, None)
+    for ek in exact_keys_to_clear:
+        st.session_state.pop(ek, None)
 
 
 if st.session_state.pop("scroll_top_requested", False):

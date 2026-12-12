@@ -21,33 +21,6 @@ def render_latest_data_sync_bar(ctx: dict, key_suffix: str):
                 st.rerun()
 
 
-def _reset_session_and_win_states(session_id: int | None):
-    keys_to_clear = [
-        k
-        for k in st.session_state.keys()
-        if k.startswith("table_players_")
-        or k.startswith("applied_table_")
-        or k.startswith("reset_scores_")
-        or k.startswith("saving_game_")
-        or k.startswith("score_100_")
-        or k.startswith("pt_manual_")
-        or k.startswith("pt_override_")
-        or k.startswith("session_members_")
-    ]
-    for k in keys_to_clear:
-        st.session_state.pop(k, None)
-
-    st.session_state.pop("session_manager_select", None)
-    st.session_state.pop("pending_session_select", None)
-    st.session_state.pop("win_last_candidate_sig", None)
-    st.session_state["win_player_seg"] = None
-    st.session_state["win_player_other_select"] = "— 並んでいる人から選ぶ —"
-    st.session_state["win_loser_other_select"] = "— 並んでいる人から選ぶ —"
-    st.session_state["win_reset_requested"] = True
-    if session_id is not None:
-        st.session_state.pop(f"pick_four_{session_id}", None)
-
-
 def render_player_page(ctx: dict):
     active_book = ctx["active_book"]
     all_data = ctx["all_data"]
@@ -236,18 +209,6 @@ def render_game_page(ctx: dict):
         key="hanchou_session_select",
     )
     session_id = session_options[selected_label]
-
-    if st.button(
-        "本日の対局は終了する",
-        width="stretch",
-        key=f"end_today_session_{session_id}",
-    ):
-        _reset_session_and_win_states(session_id)
-        set_flash(
-            "info",
-            "本日の対局設定をリセットしました（対局日管理・和了登録の設定も初期化）",
-        )
-        st.rerun()
 
     session_members = parse_session_players(all_data, session_id)
     all_registered = parse_players(all_data)
@@ -459,7 +420,7 @@ def render_game_page(ctx: dict):
         )
 
         if manual_pt_mode:
-            st.caption("各プレイヤーのptを直接入力できます（通常は合計0になるように調整）")
+            st.caption("各プレイヤーのptを直接入力できます")
             m_cols = st.columns(2)
             override_map: dict[str, int] = {}
             for idx, r in enumerate(computed_results):
@@ -589,7 +550,39 @@ def render_game_page(ctx: dict):
                 )
                 st.rerun()
 
+    # 成績表の直上に「本日の対局は終了する」ボタン（赤以外の落ち着いた色）
     st.divider()
+    st.markdown(
+        """
+        <style>
+        div[data-testid="stElementContainer"]:has(#end-today-game-btn-marker) + div[data-testid="stElementContainer"] button {
+            background-color: #eef4fb !important;
+            color: #1e3a5f !important;
+            border: 1px solid #93b5d9 !important;
+        }
+        div[data-testid="stElementContainer"]:has(#end-today-game-btn-marker) + div[data-testid="stElementContainer"] button:hover {
+            background-color: #dce8f7 !important;
+            color: #152a45 !important;
+            border-color: #6f9bc9 !important;
+        }
+        </style>
+        <div id="end-today-game-btn-marker"></div>
+        """,
+        unsafe_allow_html=True,
+    )
+    if st.button(
+        "本日の対局は終了する",
+        type="secondary",
+        width="stretch",
+        key=f"end_today_session_{session_id}",
+    ):
+        st.session_state["end_day_reset_requested"] = True
+        set_flash(
+            "info",
+            "本日の対局を終了し、対局日管理・和了登録の設定をリセットしました",
+        )
+        st.rerun()
+
     st.subheader("成績表")
 
     try:

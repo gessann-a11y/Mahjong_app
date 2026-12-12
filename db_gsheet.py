@@ -79,7 +79,6 @@ def _safe_float(val, default=None):
 
 
 def _sanitize_cell(val):
-    """JSONシリアライズ不可な NaN / Inf / None 等を安全な値に変換する"""
     if val is None:
         return ""
     try:
@@ -115,7 +114,6 @@ def _next_id_from_rows(rows: list[list], col_idx: int = 0) -> int:
 
 
 def _replace_sheet_rows(ws, header: list, keep_rows: list[list]):
-    """データ欠損リスクを抑えつつシート内容を更新する"""
     combined = ([header] + keep_rows) if header else keep_rows
     safe_rows = _sanitize_rows(combined)
     if not safe_rows:
@@ -126,7 +124,6 @@ def _replace_sheet_rows(ws, header: list, keep_rows: list[list]):
 
 
 def _normalize_excel_date(raw_val) -> str:
-    """Excelの日付セルを YYYY-MM-DD 形式の文字列に正規化"""
     if raw_val is None or pd.isna(raw_val):
         return ""
     if isinstance(raw_val, (datetime, pd.Timestamp)):
@@ -154,7 +151,6 @@ def get_gspread_client():
 
 @st.cache_data(ttl=300)
 def list_available_spreadsheets() -> list[dict]:
-    """サービスアカウントからアクセス可能なスプレッドシート一覧を返す"""
     client = get_gspread_client()
     try:
         books = client.openall()
@@ -200,10 +196,6 @@ def now_jst_str() -> str:
 
 
 def fetch_all_sheets_data(book_target: str | None = None):
-    """
-    全シートの値を可能な限り1回の batch_get リクエストでまとめて取得し、
-    Read requests のクォータ消費を抑える。
-    """
     book = open_target_book(book_target)
     ranges = [f"{name}!A:Z" for name in REQUIRED_SHEETS]
 
@@ -342,7 +334,7 @@ def parse_daily_summary_by_date(all_data: dict) -> dict[str, dict[str, float]]:
 
 
 # ------------------------
-# 書き込み・削除系（追記優先・フォールバック強化）
+# 書き込み・削除系
 # ------------------------
 def add_player(name, book_target: str | None = None):
     clean_name = str(name).strip()
@@ -546,7 +538,7 @@ def delete_win(win_id, book_target: str | None = None):
 
 
 # ------------------------
-# ポイント計算ロジック
+# ポイント計算ロジック（2〜4位は素点を1000点単位で5捨6入、1位は残りのマイナス）
 # ------------------------
 def mahjong_round(value):
     tenths = int(round(float(value) * 10.0))
@@ -605,7 +597,6 @@ def calc_points(
             }
         )
 
-    # 1位は2〜4位のpt合計のマイナス
     first_point = int(-total_other)
 
     results.append(

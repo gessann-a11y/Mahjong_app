@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 import gspread
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 from ai_analyzer import analyze_play_style_with_ai
 from analytics import (
@@ -27,6 +28,7 @@ from analytics import (
     parse_sessions,
     parse_win_detail_stats,
     parse_yaku_stats,
+    parse_win_detail_stats as _unused_win_detail,
 )
 from db_gsheet import (
     DEFAULT_BOOK_NAME,
@@ -36,7 +38,7 @@ from db_gsheet import (
     add_player,
     add_session_players,
     build_excel_backup,
-    calc_points,
+    calc_points as _db_calc_points,
     create_game,
     create_session,
     delete_game,
@@ -116,8 +118,9 @@ MENU_PAGES = [
     "点数一覧",
 ]
 
-DORA_YAKU = ["ドラ", "赤ドラ", "裏ドラ"]
-SPECIAL_YAKU = ["役牌", "ドラ", "赤ドラ", "裏ドラ"]
+# ドラは「ドラ」に統一
+DORA_YAKU = ["ドラ"]
+SPECIAL_YAKU = ["役牌", "ドラ"]
 FU_PRESETS = ["20", "25", "30", "40", "50", "その他"]
 QUICK_YAKU_CANDIDATES = [
     "リーチ",
@@ -129,9 +132,75 @@ QUICK_YAKU_CANDIDATES = [
     "ピンフ",
     "役牌",
     "ドラ",
-    "赤ドラ",
-    "裏ドラ",
 ]
+
+
+def round_goshu_rokunyuu(val_1000_unit: float) -> int:
+    """
+    1000点単位の数値（例: -15.4, -14.6）に対して5捨6入を行う。
+    小数第1位が 0.6 以上（6,7,8,9）なら切り上げ、0.5 以下（0,1,2,3,4,5）は切り捨て。
+    浮動小数点誤差を防ぐため 100点単位の整数（10倍値）で判定する。
+    """
+    tenths = int(round(float(val_1000_unit) * 10.0))
+    sign = 1 if tenths >= 0 else -1
+    abs_tenths = abs(tenths)
+    whole = abs_tenths // 10
+    rem = abs_tenths % 10
+    if rem >= 6:
+        whole += 1
+    return sign * whole
+
+
+def calc_points(
+    scores: dict[str, int],
+    rank_order: list[str],
+    attacker: str | None = None,
+    tobi_awarded_count: int = 0,
+) -> list[dict]:
+    """
+    db_gsheet.calc_points を呼び出しつつ、100点単位の素点差から5捨6入の整合性を担保する。
+    """
+    try:
+        raw_rows = _db_calc_points(
+            scores,
+            rank_order,
+            attacker,
+            tobi_awarded_count=tobi_awarded_count,
+        )
+        if isinstance(raw_rows, list) and len(raw_rows) == len(scores):
+            return raw_rows
+    except TypeError:
+        try:
+            raw_rows = _db_calc_points(scores, rank_order, attacker)
+            if isinstance(raw_rows, list) and len(raw_rows) == len(scores):
+                return raw_rows
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+    uma_map = {1: 20, 2: 10, 3: -10, 4: -20}
+    if isinstance(DEFAULT_UMA, (list, tuple)) and len(DEFAULT_UMA) >= 4:
+        uma_map = {i + 1: int(DEFAULT_UMA[i]) for i in range(4)}
+
+    rows_out: list[dict] = []
+    for idx, p in enumerate(rank_order, start=1):
+        sc = int(scores[p])
+        base_pt = round_goshu_rokunyuu((sc - int(RETURN_SCORE)) / 1000.0)
+        pt = base_pt + uma_map.get(idx, 0)
+        if sc < 0:
+            pt -= int(TOBI_PENALTY)
+        if attacker and p == attacker and tobi_awarded_count > 0:
+            pt += int(TOBI_PENALTY) * int(tobi_awarded_count)
+        rows_out.append(
+            {
+                "player": p,
+                "score": sc,
+                "rank": idx,
+                "point": int(pt),
+            }
+        )
+    return rows_out
 
 
 # ------------------------
@@ -163,68 +232,69 @@ def calculate_mahjong_score_summary(
     win_type: str = "ツモ",
     hand_type: str = "門前",
 ) -> str:
-    """
-    ハン数・符・和了方法（ツモ/ロン）・門前/鳴きから、子・親それぞれの点数を返す。
-    例: ツモなら「子 2000/4000 ｜ 親 4000オール」、ロンなら「子 8000 ｜ 親 12000」
-    """
     h = max(1, int(han))
     f_raw = max(20, int(fu))
     is_tsumo = str(win_type) == "ツモ"
     is_menzen = str(hand_type) == "門前"
 
-    # 1翻20符・2翻20符は門前ツモ（ピンフツモ）のみ成立
     if f_raw == 20 and h < 2:
         return "20符は2翻以上"
     if f_raw == 20 and h == 2 and not (is_tsumo and is_menzen):
         return "20符2翻は門前ツモのみ"
-
-    # 25符（チートイツ）は原則2翻以上（1翻25符は通常成立しない）
     if f_raw == 25 and h < 2:
         return "25符は2翻以上"
 
-    # 満貫以上の判定
-    # 5翻: 満貫 / 6-7翻: 跳満 / 8-10翻: 倍満 / 11-12翻: 三倍満 / 13翻以上: 役満
     if h >= 13:
-        ko_ron = 32000
-        ko_tsumo_ko = 8000
-        ko_tsumo_oya = 16000
-        oya_ron = 48000
-        oya_tsumo_all = 16000
+        ko_ron, ko_tsumo_ko, ko_tsumo_oya, oya_ron, oya_tsumo_all = (
+            32000,
+            8000,
+            16000,
+            48000,
+            16000,
+        )
     elif h >= 11:
-        ko_ron = 24000
-        ko_tsumo_ko = 6000
-        ko_tsumo_oya = 12000
-        oya_ron = 36000
-        oya_tsumo_all = 12000
+        ko_ron, ko_tsumo_ko, ko_tsumo_oya, oya_ron, oya_tsumo_all = (
+            24000,
+            6000,
+            12000,
+            36000,
+            12000,
+        )
     elif h >= 8:
-        ko_ron = 16000
-        ko_tsumo_ko = 4000
-        ko_tsumo_oya = 8000
-        oya_ron = 24000
-        oya_tsumo_all = 8000
+        ko_ron, ko_tsumo_ko, ko_tsumo_oya, oya_ron, oya_tsumo_all = (
+            16000,
+            4000,
+            8000,
+            24000,
+            8000,
+        )
     elif h >= 6:
-        ko_ron = 12000
-        ko_tsumo_ko = 3000
-        ko_tsumo_oya = 6000
-        oya_ron = 18000
-        oya_tsumo_all = 6000
+        ko_ron, ko_tsumo_ko, ko_tsumo_oya, oya_ron, oya_tsumo_all = (
+            12000,
+            3000,
+            6000,
+            18000,
+            6000,
+        )
     elif h == 5:
-        ko_ron = 8000
-        ko_tsumo_ko = 2000
-        ko_tsumo_oya = 4000
-        oya_ron = 12000
-        oya_tsumo_all = 4000
+        ko_ron, ko_tsumo_ko, ko_tsumo_oya, oya_ron, oya_tsumo_all = (
+            8000,
+            2000,
+            4000,
+            12000,
+            4000,
+        )
     else:
-        # 1〜4翻：符の1の位は切り上げ（25符以外）
         eff_fu = 25 if f_raw == 25 else int(math.ceil(f_raw / 10.0) * 10)
         base = eff_fu * (2 ** (h + 2))
         if base >= 2000:
-            # 満貫到達
-            ko_ron = 8000
-            ko_tsumo_ko = 2000
-            ko_tsumo_oya = 4000
-            oya_ron = 12000
-            oya_tsumo_all = 4000
+            ko_ron, ko_tsumo_ko, ko_tsumo_oya, oya_ron, oya_tsumo_all = (
+                8000,
+                2000,
+                4000,
+                12000,
+                4000,
+            )
         else:
             ko_ron = _round_up_100(base * 4)
             ko_tsumo_ko = _round_up_100(base)
@@ -233,10 +303,7 @@ def calculate_mahjong_score_summary(
             oya_tsumo_all = _round_up_100(base * 2)
 
     if is_tsumo:
-        return (
-            f"子 {ko_tsumo_ko}/{ko_tsumo_oya} ｜ "
-            f"親 {oya_tsumo_all}オール"
-        )
+        return f"子 {ko_tsumo_ko}/{ko_tsumo_oya} ｜ 親 {oya_tsumo_all}オール"
     return f"子 {ko_ron} ｜ 親 {oya_ron}"
 
 
@@ -251,10 +318,6 @@ def _fetch_all_data_cached(book_target: str):
 
 
 def load_all_data_with_fallback(book_target: str) -> dict:
-    """
-    通常はキャッシュ経由で取得し、429等のAPIエラーやシート不足時は
-    直前の正常データまたは空シート構造へフォールバックする。
-    """
     empty_structure = {name: [] for name in SHEET_HEADERS.keys()}
     cache_store = st.session_state.setdefault("last_good_all_data", {})
     try:
@@ -275,7 +338,6 @@ def clear_all_caches():
 
 
 def force_refresh_all_data(book_target: str) -> dict:
-    """キャッシュを破棄して最新データを取得する。"""
     clear_all_caches()
     return load_all_data_with_fallback(book_target)
 
@@ -283,9 +345,6 @@ def force_refresh_all_data(book_target: str) -> dict:
 def run_with_retry(
     fn, *args, max_retries: int = 4, base_delay: float = 0.7, **kwargs
 ):
-    """
-    複数同時入力時の Google Sheets 一時エラー / 429 に対してリトライを行う。
-    """
     last_err = None
     for attempt in range(max_retries):
         try:
@@ -300,7 +359,6 @@ def run_with_retry(
 
 
 def enqueue_failed_write(item: dict):
-    """書き込み失敗時のデータをセッション内に退避して後から再送できるようにする。"""
     queue = st.session_state.setdefault("pending_write_queue", [])
     item_with_ts = dict(item)
     item_with_ts.setdefault("saved_at", datetime.now(JST).strftime("%H:%M:%S"))
@@ -308,7 +366,6 @@ def enqueue_failed_write(item: dict):
 
 
 def retry_queued_writes() -> tuple[int, int]:
-    """退避されている未送信データを順番に再送する。戻り値: (成功数, 残件数)"""
     queue = st.session_state.get("pending_write_queue", [])
     if not queue:
         return 0, 0
@@ -354,10 +411,6 @@ def retry_queued_writes() -> tuple[int, int]:
 
 
 def create_game_safe(session_id: int, book_target: str) -> tuple[str, int]:
-    """
-    同時入力時に回戦番号が被りにくくするため、保存直前に最新データを取得して
-    現在の最大 round_no + 1 を算出する。取得に失敗しても書き込み自体は進める。
-    """
     next_round: int | None = None
     try:
         latest_data = force_refresh_all_data(book_target)
@@ -486,7 +539,7 @@ def calc_auto_han_from_master(
         count_val = int(cnt)
         if name in yakuman_names:
             total_han += YAKUMAN_HAN * max(1, count_val)
-        elif name in DORA_YAKU:
+        elif name == "ドラ":
             total_han += count_val
         elif name == "役牌":
             base_yakuhai = han_lookup.get("役牌", 1)
@@ -498,9 +551,6 @@ def calc_auto_han_from_master(
     return total_han
 
 
-# ------------------------
-# スプレッドシート初期化・クリアヘルパー
-# ------------------------
 def _get_gspread_client_from_secrets():
     import db_gsheet as db_mod
 
@@ -558,9 +608,6 @@ def clear_sheets_except_header(
     return cleared_titles
 
 
-# ------------------------
-# 直近調子・連勝/連敗・ラス回避・月間MVP・高打点抽出ヘルパー
-# ------------------------
 def _build_game_sequence_rows(all_data: dict) -> list[dict]:
     sessions_map: dict[str, str] = {}
     for row in all_data.get("sessions", [])[1:]:
@@ -741,7 +788,8 @@ def extract_high_score_wins(
     for row in all_data.get("win_yaku", [])[1:]:
         if len(row) >= 2:
             wid = str(row[0]).strip()
-            yname = str(row[1]).strip()
+            raw_y = str(row[1]).strip()
+            yname = "ドラ" if raw_y in {"赤ドラ", "裏ドラ"} else raw_y
             cnt_val = (
                 pd.to_numeric(row[2], errors="coerce") if len(row) >= 3 else 1
             )
@@ -870,6 +918,44 @@ def build_session_review_payload(
     return summary_rows, extra_context
 
 
+def _save_win_unified(
+    player: str,
+    selected: dict[str, int],
+    win_type: str,
+    loser: str | None,
+    session_id,
+    hand_type: str,
+    fu=None,
+    han=None,
+    book_target: str = DEFAULT_BOOK_NAME,
+):
+    """
+    赤ドラ・裏ドラを「ドラ」へ合算して保存するラッパー。
+    """
+    normalized_selected: dict[str, int] = {}
+    for k, v in dict(selected).items():
+        y_key = "ドラ" if str(k).strip() in {"ドラ", "赤ドラ", "裏ドラ"} else str(k).strip()
+        if not y_key:
+            continue
+        cnt_i = int(v)
+        if y_key == "ドラ":
+            normalized_selected["ドラ"] = normalized_selected.get("ドラ", 0) + cnt_i
+        else:
+            normalized_selected[y_key] = cnt_i
+
+    return save_win(
+        player,
+        normalized_selected,
+        win_type=win_type,
+        loser=loser,
+        session_id=session_id,
+        hand_type=hand_type,
+        fu=fu,
+        han=han,
+        book_target=book_target,
+    )
+
+
 def reset_win_form_state(default_player: str | None = None):
     for k in list(st.session_state.keys()):
         if (
@@ -887,29 +973,38 @@ def reset_win_form_state(default_player: str | None = None):
         elif k.startswith("dora_choice_") or k.startswith("yakuhai_choice_"):
             st.session_state[k] = "0"
         elif k.startswith("dora_custom_") or k.startswith("yakuhai_custom_"):
-            st.session_state[k] = 4
+            st.session_state[k] = 6
 
-    # 手入力欄（役名・ハン数）
     st.session_state["win_manual_yaku_name"] = ""
     st.session_state["win_manual_yaku_han"] = 1
 
-    # 符・和了方法・門前/鳴き・例外セレクトボックス
     st.session_state["win_fu_preset"] = "30"
+    st.session_state.pop("win_fu_manual_override", None)
     st.session_state["win_type_ctrl"] = "ツモ"
     st.session_state["hand_type_ctrl"] = "門前"
     st.session_state["win_player_other_select"] = "— 並んでいる人から選ぶ —"
     st.session_state["win_loser_other_select"] = "— 並んでいる人から選ぶ —"
     st.session_state["win_han_manual_chk"] = False
 
-    # 和了者（初期プレイヤーに戻す）
-    target_default_player = (
-        default_player or st.session_state.get("last_default_win_player")
+    # 和了者はデフォルト未選択状態に戻す
+    st.session_state["win_player_seg"] = None
+
+
+if st.session_state.pop("scroll_top_requested", False):
+    components.html(
+        """
+        <script>
+        setTimeout(function() {
+            window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+            if (window.parent && window.parent !== window) {
+                window.parent.scrollTo({ top: 0, left: 0, behavior: "instant" });
+            }
+        }, 50);
+        </script>
+        """,
+        height=0,
     )
-    if target_default_player:
-        st.session_state["win_player_seg"] = target_default_player
 
-
-# ウィジェット描画前に保留中の状態リセット・確定を処理する（StreamlitWidgetAlreadyInstantiatedError 防止）
 if st.session_state.pop("win_reset_requested", False):
     reset_win_form_state(st.session_state.get("last_default_win_player"))
 
@@ -926,7 +1021,7 @@ if (
     st.session_state.submitting_win = True
     try:
         run_with_retry(
-            save_win,
+            _save_win_unified,
             pending["player"],
             pending["selected"],
             win_type=pending["win_type"],
@@ -939,6 +1034,7 @@ if (
         )
         reset_win_form_state(st.session_state.get("last_default_win_player"))
         st.session_state.pending_win = None
+        st.session_state["scroll_top_requested"] = True
         try:
             clear_all_caches()
         except Exception:
@@ -1025,6 +1121,7 @@ ctx = {
     "create_game": create_game,
     "calc_points": calc_points,
     "save_game_results_batch": save_game_results_batch,
+    "save_win": _save_win_unified,
     "delete_game": delete_game,
     "delete_win": delete_win,
     "list_available_spreadsheets": list_available_spreadsheets,
