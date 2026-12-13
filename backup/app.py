@@ -142,15 +142,13 @@ st.markdown(
 )
 st.caption(f"対局/成績管理・AI分析 ｜ 接続先: {active_book}")
 
-MENU_PAGES = [
-    "雀士登録",
-    "対局日管理",
-    "半荘登録",
-    "和了登録",
-    "本日の結果",
-    "闘牌データ分析",
-    "点数一覧",
+MENU_ROWS = [
+    ["雀士登録", "対局日管理"],
+    ["半荘結果登録", "和了登録"],
+    ["本日の結果", "闘牌データ分析"],
+    ["点数一覧"],
 ]
+MENU_PAGES = [item for row in MENU_ROWS for item in row]
 
 DORA_YAKU = ["ドラ"]
 SPECIAL_YAKU = ["役牌", "ドラ"]
@@ -1392,14 +1390,51 @@ if "pending_session_select" in st.session_state:
         st.session_state["session_manager_keep_unselected"] = False
         st.session_state["session_manager_select"] = pending_sel
 
-page = st.segmented_control(
-    "メニュー",
-    MENU_PAGES,
-    default=MENU_PAGES[0],
-)
+if "active_menu_page" not in st.session_state:
+    st.session_state["active_menu_page"] = MENU_PAGES[0]
 
-if not page:
-    page = MENU_PAGES[0]
+for row_idx, row_items in enumerate(MENU_ROWS, start=1):
+    r_key = f"menu_row_{row_idx}"
+    if r_key not in st.session_state:
+        cur = st.session_state["active_menu_page"]
+        st.session_state[r_key] = cur if cur in row_items else None
+
+
+def _on_menu_row_select(selected_row_idx: int):
+    clicked_key = f"menu_row_{selected_row_idx}"
+    picked = st.session_state.get(clicked_key)
+    if picked in MENU_PAGES:
+        st.session_state["active_menu_page"] = picked
+        for other_idx in range(1, len(MENU_ROWS) + 1):
+            if other_idx != selected_row_idx:
+                st.session_state[f"menu_row_{other_idx}"] = None
+    else:
+        cur = st.session_state.get("active_menu_page")
+        for idx, row_items in enumerate(MENU_ROWS, start=1):
+            st.session_state[f"menu_row_{idx}"] = cur if cur in row_items else None
+
+
+current_page = st.session_state["active_menu_page"]
+if current_page not in MENU_PAGES:
+    current_page = MENU_PAGES[0]
+    st.session_state["active_menu_page"] = current_page
+
+for row_idx, row_items in enumerate(MENU_ROWS, start=1):
+    r_key = f"menu_row_{row_idx}"
+    cur_val = st.session_state.get(r_key)
+    if cur_val is not None and cur_val not in row_items:
+        st.session_state[r_key] = None
+    st.segmented_control(
+        f"メニュー{row_idx}行目",
+        row_items,
+        selection_mode="single",
+        label_visibility="collapsed",
+        key=r_key,
+        on_change=_on_menu_row_select,
+        args=(row_idx,),
+    )
+
+page = st.session_state.get("active_menu_page") or MENU_PAGES[0]
 
 show_flash()
 _render_pending_write_queue_banner()
@@ -1477,7 +1512,7 @@ if page == "雀士登録":
     render_player_page(ctx)
 elif page == "対局日管理":
     render_session_page(ctx)
-elif page == "半荘登録":
+elif page == "半荘結果登録":
     render_game_page(ctx)
 elif page == "和了登録":
     render_win_page(ctx)

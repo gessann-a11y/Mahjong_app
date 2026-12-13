@@ -785,11 +785,11 @@ def _render_multi_table_editor(
 
         if len(chosen) < 4:
             st.caption(
-                f"{t_name}: {len(chosen)} 人選択中（半荘登録は4人以上推奨）"
+                f"{t_name}: {len(chosen)} 人選択中（半荘結果登録は4人以上推奨）"
             )
         elif len(chosen) > 4:
             st.caption(
-                f"{t_name}: {len(chosen)} 人選択中（半荘登録で4人を選んで打ちます）"
+                f"{t_name}: {len(chosen)} 人選択中（半荘結果登録で4人を選んで打ちます）"
             )
         else:
             st.caption(f"{t_name}: 4人確定")
@@ -917,7 +917,7 @@ def render_session_page(ctx: dict):
                 )
                 if len(members) < 4:
                     st.caption(
-                        f"現在 {len(members)} 人選択中（半荘登録には4人以上必要です）"
+                        f"現在 {len(members)} 人選択中（半荘結果登録には4人以上必要です）"
                     )
                 elif len(members) == 4:
                     st.caption("現在 4 人選択中（通常1卓で進行できます）")

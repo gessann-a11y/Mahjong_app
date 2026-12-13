@@ -359,7 +359,7 @@ def render_today_results_page(ctx: dict):
 
     if not sessions:
         st.info(
-            f"今日の対局日（{today_str}）や過去の対局日がまだありません。「対局日管理」または「半荘登録」から半荘を記録してください。"
+            f"今日の対局日（{today_str}）や過去の対局日がまだありません。「対局日管理」または「半荘結果登録」から半荘を記録してください。"
         )
         return
 
