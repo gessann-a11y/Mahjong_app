@@ -557,6 +557,25 @@ def render_win_page(ctx: dict):
             ):
                 st.session_state[k] = False
 
+    is_tsumo = win_type == "ツモ"
+    st.caption("放銃者（ツモ時は選択不可）" if is_tsumo else "放銃者")
+    loser_primary = [p for p in primary_players if p != player]
+    loser: str | None = None
+
+    if loser_primary:
+        if st.session_state.get("win_loser_seg") not in loser_primary:
+            st.session_state["win_loser_seg"] = loser_primary[0]
+        picked_loser = st.segmented_control(
+            "放銃者",
+            loser_primary,
+            default=loser_primary[0],
+            disabled=is_tsumo,
+            label_visibility="collapsed",
+            key="win_loser_seg",
+        )
+        if not is_tsumo:
+            loser = picked_loser or loser_primary[0]
+
     has_chitoitsu = bool(
         st.session_state.get("quick_chk_七対子")
         or st.session_state.get("quick_chk_チートイツ")
@@ -655,25 +674,6 @@ def render_win_page(ctx: dict):
         )
     else:
         fu_val = int(fu_choice)
-
-    is_tsumo = win_type == "ツモ"
-    st.caption("放銃者（ツモ時は選択不可）" if is_tsumo else "放銃者")
-    loser_primary = [p for p in primary_players if p != player]
-    loser: str | None = None
-
-    if loser_primary:
-        if st.session_state.get("win_loser_seg") not in loser_primary:
-            st.session_state["win_loser_seg"] = loser_primary[0]
-        picked_loser = st.segmented_control(
-            "放銃者",
-            loser_primary,
-            default=loser_primary[0],
-            disabled=is_tsumo,
-            label_visibility="collapsed",
-            key="win_loser_seg",
-        )
-        if not is_tsumo:
-            loser = picked_loser or loser_primary[0]
 
     st.divider()
 
