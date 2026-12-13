@@ -1021,6 +1021,8 @@ def _clear_all_session_selectors_for_new_day():
     st.session_state["hanchou_session_keep_unselected"] = True
     st.session_state["win_session_select"] = UNSELECTED_SESSION_LABEL
     st.session_state["win_session_keep_unselected"] = True
+    st.session_state["today_results_session_select"] = UNSELECTED_SESSION_LABEL
+    st.session_state["today_results_session_keep_unselected"] = True
 
 
 today_str = get_today_jst_str()
