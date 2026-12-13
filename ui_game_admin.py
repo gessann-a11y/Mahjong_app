@@ -374,7 +374,9 @@ def render_session_page(ctx: dict):
             st.session_state["session_manager_select"] = None
         elif "session_manager_select" not in st.session_state:
             st.session_state["session_manager_select"] = (
-                default_session_label or option_labels[0]
+                default_session_label
+                if default_session_label in option_labels
+                else option_labels[0]
             )
         elif (
             st.session_state["session_manager_select"] is not None
@@ -492,7 +494,7 @@ def render_game_page(ctx: dict):
                 st.session_state.pop(k, None)
         st.session_state.pop("confirm_delete_game", None)
         st.session_state["hanchou_session_select"] = UNSELECTED_SESSION_LABEL
-        st.session_state["hanchou_session_cleared_by_end_day"] = True
+        st.session_state["hanchou_session_keep_unselected"] = True
 
     st.markdown(
         """
@@ -535,9 +537,19 @@ def render_game_page(ctx: dict):
     session_options = {f"{d} (ID:{sid})": sid for sid, d in sessions}
     labels = [UNSELECTED_SESSION_LABEL] + list(session_options.keys())
 
-    if st.session_state.pop("hanchou_session_cleared_by_end_day", False):
-        st.session_state["hanchou_session_select"] = UNSELECTED_SESSION_LABEL
-        select_idx = 0
+    keep_unselected = bool(
+        st.session_state.get("hanchou_session_keep_unselected", False)
+    )
+    st.session_state.pop("hanchou_session_cleared_by_end_day", None)
+
+    if keep_unselected:
+        cur_val = st.session_state.get("hanchou_session_select")
+        if cur_val in session_options:
+            st.session_state["hanchou_session_keep_unselected"] = False
+            select_idx = labels.index(cur_val)
+        else:
+            st.session_state["hanchou_session_select"] = UNSELECTED_SESSION_LABEL
+            select_idx = 0
     elif "hanchou_session_select" in st.session_state:
         cur_val = st.session_state["hanchou_session_select"]
         if cur_val in labels:
@@ -558,6 +570,9 @@ def render_game_page(ctx: dict):
         index=select_idx,
         key="hanchou_session_select",
     )
+
+    if selected_label and selected_label in session_options:
+        st.session_state["hanchou_session_keep_unselected"] = False
 
     if not selected_label or selected_label == UNSELECTED_SESSION_LABEL:
         st.caption(

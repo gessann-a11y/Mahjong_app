@@ -85,6 +85,7 @@ SHEET_HEADERS = {
 }
 
 YAKUMAN_HAN = 13
+UNSELECTED_SESSION_LABEL = "— 対局日を選択してください —"
 
 init_db()
 
@@ -1068,8 +1069,9 @@ if st.session_state.pop("end_day_reset_requested", False):
         st.session_state.pop(ek, None)
 
     st.session_state["end_day_game_reset_flag"] = True
-    st.session_state["hanchou_session_select"] = "— 対局日を選択してください —"
+    st.session_state["hanchou_session_select"] = UNSELECTED_SESSION_LABEL
     st.session_state["hanchou_session_cleared_by_end_day"] = True
+    st.session_state["hanchou_session_keep_unselected"] = True
     st.session_state["session_manager_select"] = None
     st.session_state["session_manager_cleared_by_end_day"] = True
     for sid_item, _ in parse_sessions(
@@ -1160,7 +1162,11 @@ yaku_df = cached_yaku_master()
 all_data = load_all_data_with_fallback(active_book)
 today_str = get_today_jst_str()
 sessions = parse_sessions(all_data)
-default_session_label = pick_default_session_label(sessions, today_str)
+default_session_label = (
+    UNSELECTED_SESSION_LABEL
+    if st.session_state.get("hanchou_session_keep_unselected", False)
+    else pick_default_session_label(sessions, today_str)
+)
 
 if "pending_session_select" in st.session_state:
     pending_sel = st.session_state.pop("pending_session_select")
