@@ -158,6 +158,68 @@ def _resolve_target_fu_preset(
     return available_presets[0] if available_presets else "30"
 
 
+def _render_single_yaku_item(
+    target_col,
+    name: str,
+    hand_type: str,
+    win_type: str,
+    special_yaku,
+    selected: dict[str, int],
+    yakuhai_options: list[str],
+):
+    if name == "役牌":
+        target_col.caption(name)
+        yh_choice = target_col.segmented_control(
+            name,
+            yakuhai_options,
+            default="0",
+            label_visibility="collapsed",
+            key="yakuhai_choice_quick",
+        )
+        if not yh_choice:
+            yh_choice = "0"
+        if yh_choice == "4〜":
+            yh_cnt = int(
+                target_col.number_input(
+                    "役牌数",
+                    min_value=4,
+                    max_value=20,
+                    value=4,
+                    step=1,
+                    label_visibility="collapsed",
+                    key="yakuhai_custom_quick",
+                )
+            )
+        else:
+            yh_cnt = int(yh_choice)
+        if yh_cnt > 0:
+            selected[name] = yh_cnt
+    else:
+        q_key = f"quick_chk_{name}"
+        is_disabled = _is_disabled_for_selection(
+            name, name, hand_type, win_type
+        )
+        checked = target_col.checkbox(
+            name,
+            key=q_key,
+            disabled=is_disabled,
+        )
+        if checked and not is_disabled:
+            if name in special_yaku:
+                cnt = target_col.number_input(
+                    f"{name}数",
+                    min_value=1,
+                    max_value=20,
+                    value=1,
+                    step=1,
+                    label_visibility="collapsed",
+                    key=f"quick_cnt_{name}",
+                )
+                selected[name] = int(cnt)
+            else:
+                selected[name] = 1
+
+
 def render_win_page(ctx: dict):
     active_book = ctx["active_book"]
     sessions = ctx["sessions"]
@@ -789,60 +851,25 @@ def render_win_page(ctx: dict):
 
     yakuhai_options = ["0", "1", "2", "3", "4〜"]
     if consolidated_names:
-        c_cols = st.columns(3)
-        for i, name in enumerate(consolidated_names):
-            target_col = c_cols[i % 3]
-            if name == "役牌":
-                target_col.caption(name)
-                yh_choice = target_col.segmented_control(
-                    name,
-                    yakuhai_options,
-                    default="0",
-                    label_visibility="collapsed",
-                    key="yakuhai_choice_quick",
+        # 縦方向（1列目→2列目→3列目）に上から順へ流し込んで縦の並び順を揃える
+        num_cols = 3
+        per_col = math.ceil(len(consolidated_names) / num_cols)
+        col_buckets = [
+            consolidated_names[c * per_col : (c + 1) * per_col]
+            for c in range(num_cols)
+        ]
+        c_cols = st.columns(num_cols)
+        for col_idx, bucket in enumerate(col_buckets):
+            for name in bucket:
+                _render_single_yaku_item(
+                    target_col=c_cols[col_idx],
+                    name=name,
+                    hand_type=hand_type,
+                    win_type=win_type,
+                    special_yaku=special_yaku,
+                    selected=selected,
+                    yakuhai_options=yakuhai_options,
                 )
-                if not yh_choice:
-                    yh_choice = "0"
-                if yh_choice == "4〜":
-                    yh_cnt = int(
-                        target_col.number_input(
-                            "役牌数",
-                            min_value=4,
-                            max_value=20,
-                            value=4,
-                            step=1,
-                            label_visibility="collapsed",
-                            key="yakuhai_custom_quick",
-                        )
-                    )
-                else:
-                    yh_cnt = int(yh_choice)
-                if yh_cnt > 0:
-                    selected[name] = yh_cnt
-            else:
-                q_key = f"quick_chk_{name}"
-                is_disabled = _is_disabled_for_selection(
-                    name, name, hand_type, win_type
-                )
-                checked = target_col.checkbox(
-                    name,
-                    key=q_key,
-                    disabled=is_disabled,
-                )
-                if checked and not is_disabled:
-                    if name in special_yaku:
-                        cnt = target_col.number_input(
-                            f"{name}数",
-                            min_value=1,
-                            max_value=20,
-                            value=1,
-                            step=1,
-                            label_visibility="collapsed",
-                            key=f"quick_cnt_{name}",
-                        )
-                        selected[name] = int(cnt)
-                    else:
-                        selected[name] = 1
 
     if (
         yaku_df is not None
