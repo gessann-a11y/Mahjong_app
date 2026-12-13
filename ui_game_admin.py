@@ -1208,18 +1208,6 @@ def render_game_page(ctx: dict):
             max_selections=4,
             key=f"pick_four_{scope_tag}",
         )
-        if len(chosen_four) >= 2:
-            preview_scope = (
-                f"{selected_label} {active_table_name}"
-                if active_table_name
-                else selected_label
-            )
-            render_pregame_highlight_section(
-                ctx=ctx,
-                selected_players=chosen_four,
-                scope_label=preview_scope,
-                section_key=f"game_pick_{scope_tag}",
-            )
         if len(chosen_four) == 4:
             if st.button(
                 "この4人で開始する", type="primary", width="stretch"
@@ -1232,17 +1220,6 @@ def render_game_page(ctx: dict):
         st.stop()
 
     players = st.session_state[table_key]
-    preview_scope = (
-        f"{selected_label} {active_table_name}"
-        if active_table_name
-        else selected_label
-    )
-    render_pregame_highlight_section(
-        ctx=ctx,
-        selected_players=players,
-        scope_label=preview_scope,
-        section_key=f"game_active_{scope_tag}",
-    )
 
     should_reset_scores = st.session_state.pop(reset_scores_flag_key, False)
     if should_reset_scores or st.session_state.get(last_applied_key) != tuple(
@@ -1254,8 +1231,8 @@ def render_game_page(ctx: dict):
 
     top_info_col, top_btn_col, reset_btn_col = st.columns([3, 1, 1])
     with top_info_col:
-        卓prefix = f"【{active_table_name}】" if active_table_name else ""
-        st.markdown(f"**{卓prefix}現在の卓（4人）：** {' ／ '.join(players)}")
+        table_prefix = f"【{active_table_name}】" if active_table_name else ""
+        st.markdown(f"**{table_prefix}現在の卓（4人）：** {' ／ '.join(players)}")
     with top_btn_col:
         if len(pool) > 4:
             if st.button("4人変更", width="stretch"):
@@ -1401,8 +1378,8 @@ def render_game_page(ctx: dict):
             ordered_group = chosen_order + [
                 m for m in members if m not in chosen_order
             ]
-            indices = sorted(rank_order.index(m) for m in members)
-            for idx, m in zip(indices, ordered_group):
+            pos_list = sorted(rank_order.index(m) for m in members if m in rank_order)
+            for idx, m in zip(pos_list, ordered_group):
                 rank_order[idx] = m
 
     computed_results: list[dict] = []
@@ -1575,10 +1552,10 @@ def render_game_page(ctx: dict):
                     clear_all_caches()
                 except Exception:
                     pass
-                卓txt = f"（{active_table_name}）" if active_table_name else ""
+                table_txt = f"（{active_table_name}）" if active_table_name else ""
                 set_flash(
                     "success",
-                    f"{卓txt}{round_label_num}回戦をスプレッドシートに記録しました！",
+                    f"{table_txt}{round_label_num}回戦をスプレッドシートに記録しました！",
                 )
                 st.rerun()
 
