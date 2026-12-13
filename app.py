@@ -53,6 +53,7 @@ from db_gsheet import (
 from master_loader import load_yaku_master
 from ui_analysis import render_analysis_page
 from ui_game_admin import (
+    UNSELECTED_SESSION_LABEL,
     render_game_page,
     render_player_page,
     render_session_page,
@@ -85,7 +86,6 @@ SHEET_HEADERS = {
 }
 
 YAKUMAN_HAN = 13
-UNSELECTED_SESSION_LABEL = "— 対局日を選択してください —"
 
 init_db()
 
@@ -1014,6 +1014,23 @@ def reset_win_form_state(default_player: str | None = None):
     st.session_state["win_player_seg"] = None
 
 
+def _clear_all_session_selectors_for_new_day():
+    st.session_state["session_manager_select"] = UNSELECTED_SESSION_LABEL
+    st.session_state["session_manager_keep_unselected"] = True
+    st.session_state["hanchou_session_select"] = UNSELECTED_SESSION_LABEL
+    st.session_state["hanchou_session_keep_unselected"] = True
+    st.session_state["win_session_select"] = UNSELECTED_SESSION_LABEL
+    st.session_state["win_session_keep_unselected"] = True
+
+
+today_str = get_today_jst_str()
+prev_seen_date = st.session_state.get("last_seen_jst_date")
+if prev_seen_date is not None and prev_seen_date != today_str:
+    st.session_state["end_day_reset_requested"] = True
+    st.session_state["new_day_rollover_triggered"] = True
+st.session_state["last_seen_jst_date"] = today_str
+
+
 if st.session_state.pop("end_day_reset_requested", False):
     prefixes_to_clear = (
         "table_players_",
@@ -1046,6 +1063,7 @@ if st.session_state.pop("end_day_reset_requested", False):
         "session_manager_select",
         "pending_session_select",
         "hanchou_session_select",
+        "win_session_select",
         "confirm_delete_game",
         "win_last_candidate_sig",
         "win_player_seg",
@@ -1069,11 +1087,7 @@ if st.session_state.pop("end_day_reset_requested", False):
         st.session_state.pop(ek, None)
 
     st.session_state["end_day_game_reset_flag"] = True
-    st.session_state["hanchou_session_select"] = UNSELECTED_SESSION_LABEL
-    st.session_state["hanchou_session_cleared_by_end_day"] = True
-    st.session_state["hanchou_session_keep_unselected"] = True
-    st.session_state["session_manager_select"] = None
-    st.session_state["session_manager_cleared_by_end_day"] = True
+    _clear_all_session_selectors_for_new_day()
     for sid_item, _ in parse_sessions(
         st.session_state.get("last_good_all_data", {}).get(
             st.session_state.get("active_spreadsheet", DEFAULT_BOOK_NAME), {}
@@ -1082,7 +1096,11 @@ if st.session_state.pop("end_day_reset_requested", False):
         st.session_state[f"cleared_session_members_{sid_item}"] = True
         st.session_state[f"session_members_{sid_item}"] = []
 
-    st.session_state["win_session_select"] = "記録しない（通算扱い）"
+    if st.session_state.pop("new_day_rollover_triggered", False):
+        set_flash(
+            "info",
+            f"日付が変わったため（{today_str}）、対局日の選択をすべて未選択状態にリセットしました",
+        )
 
 
 if st.session_state.pop("scroll_top_requested", False):
@@ -1160,7 +1178,6 @@ if (
 
 yaku_df = cached_yaku_master()
 all_data = load_all_data_with_fallback(active_book)
-today_str = get_today_jst_str()
 sessions = parse_sessions(all_data)
 default_session_label = (
     UNSELECTED_SESSION_LABEL
@@ -1172,6 +1189,7 @@ if "pending_session_select" in st.session_state:
     pending_sel = st.session_state.pop("pending_session_select")
     valid_labels = {f"{d} (ID:{sid})" for sid, d in sessions}
     if pending_sel in valid_labels:
+        st.session_state["session_manager_keep_unselected"] = False
         st.session_state["session_manager_select"] = pending_sel
 
 page = st.segmented_control(
@@ -1191,6 +1209,7 @@ ctx = {
     "today_str": today_str,
     "sessions": sessions,
     "default_session_label": default_session_label,
+    "unselected_session_label": UNSELECTED_SESSION_LABEL,
     "all_data": all_data,
     "yaku_df": yaku_df,
     "dora_yaku": DORA_YAKU,

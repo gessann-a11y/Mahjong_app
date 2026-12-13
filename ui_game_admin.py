@@ -368,31 +368,50 @@ def render_session_page(ctx: dict):
 
     if sessions:
         session_options = {f"{d} (ID:{sid})": sid for sid, d in sessions}
-        option_labels = list(session_options.keys())
+        option_labels = [UNSELECTED_SESSION_LABEL] + list(session_options.keys())
 
-        if st.session_state.pop("session_manager_cleared_by_end_day", False):
-            st.session_state["session_manager_select"] = None
-        elif "session_manager_select" not in st.session_state:
-            st.session_state["session_manager_select"] = (
-                default_session_label
+        keep_unselected = bool(
+            st.session_state.get("session_manager_keep_unselected", False)
+        )
+        st.session_state.pop("session_manager_cleared_by_end_day", None)
+
+        if keep_unselected:
+            cur_val = st.session_state.get("session_manager_select")
+            if cur_val in session_options:
+                st.session_state["session_manager_keep_unselected"] = False
+                select_idx = option_labels.index(cur_val)
+            else:
+                st.session_state["session_manager_select"] = (
+                    UNSELECTED_SESSION_LABEL
+                )
+                select_idx = 0
+        elif "session_manager_select" in st.session_state:
+            cur_val = st.session_state["session_manager_select"]
+            if cur_val in option_labels:
+                select_idx = option_labels.index(cur_val)
+            else:
+                st.session_state["session_manager_select"] = (
+                    UNSELECTED_SESSION_LABEL
+                )
+                select_idx = 0
+        else:
+            select_idx = (
+                option_labels.index(default_session_label)
                 if default_session_label in option_labels
-                else option_labels[0]
+                else 0
             )
-        elif (
-            st.session_state["session_manager_select"] is not None
-            and st.session_state["session_manager_select"] not in session_options
-        ):
-            st.session_state["session_manager_select"] = None
 
         selected_label = st.selectbox(
             "対局日を選択",
             option_labels,
-            index=None,
-            placeholder="対局日を選択してください（未選択）",
+            index=select_idx,
             key="session_manager_select",
         )
 
-        if not selected_label:
+        if selected_label and selected_label in session_options:
+            st.session_state["session_manager_keep_unselected"] = False
+
+        if not selected_label or selected_label == UNSELECTED_SESSION_LABEL:
             st.caption(
                 "現在、対局日は未選択状態です。「今日の対局日を作成 / 更新」または上の欄から対局日を選んでください。"
             )
