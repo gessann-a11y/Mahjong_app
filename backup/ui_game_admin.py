@@ -913,6 +913,42 @@ def render_game_page(ctx: dict):
     bind_game_to_table_fn = ctx.get("bind_game_to_table")
     get_game_table_map_fn = ctx.get("get_game_table_map")
 
+    # スマホ幅でも2x2（2列×2行）を維持しやすくするCSS
+    st.markdown(
+        """
+        <style>
+        @media (max-width: 640px) {
+            div[data-testid="stHorizontalBlock"]:has(.force-2x2-row) {
+                display: flex !important;
+                flex-direction: row !important;
+                flex-wrap: nowrap !important;
+                align-items: stretch !important;
+                gap: 0.35rem !important;
+            }
+            div[data-testid="stHorizontalBlock"]:has(.force-2x2-row) > div[data-testid="stColumn"] {
+                flex: 1 1 0 !important;
+                min-width: 0 !important;
+                max-width: 50% !important;
+                width: 50% !important;
+            }
+            div[data-testid="stHorizontalBlock"]:has(.force-2x2-row) div[data-testid="stNumberInput"] label p {
+                font-size: 0.78rem !important;
+                white-space: nowrap !important;
+                overflow: hidden !important;
+                text-overflow: ellipsis !important;
+            }
+            div[data-testid="stHorizontalBlock"]:has(.force-2x2-row) div[data-testid="stNumberInput"] input {
+                font-size: 0.92rem !important;
+                padding-left: 0.4rem !important;
+                padding-right: 0.4rem !important;
+                min-width: 0 !important;
+            }
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
     if st.session_state.pop("end_day_game_reset_flag", False):
         game_prefixes = (
             "table_players_",
@@ -1128,10 +1164,15 @@ def render_game_page(ctx: dict):
         if key not in st.session_state:
             st.session_state[key] = 250
 
-    # 2行×2列で確実に配置
+    # 2行×2列（2x2）で確実に配置
     scores_100: dict[str, int] = {}
     grid_row_1 = st.columns(2, gap="small")
+    with grid_row_1[0]:
+        st.markdown('<span class="force-2x2-row"></span>', unsafe_allow_html=True)
     grid_row_2 = st.columns(2, gap="small")
+    with grid_row_2[0]:
+        st.markdown('<span class="force-2x2-row"></span>', unsafe_allow_html=True)
+
     grid_cells = [
         grid_row_1[0],
         grid_row_1[1],
@@ -1159,7 +1200,7 @@ def render_game_page(ctx: dict):
             st.markdown(
                 f"""
                 <div style="border: 1px solid rgba(49, 51, 63, 0.2); border-radius: 0.5rem; padding: 0.45rem 0.65rem; background-color: #f8fafc; margin-bottom: 0.35rem;">
-                    <div style="font-size: 0.78rem; color: #475569; margin-bottom: 0.15rem;">{last_one}（自動）</div>
+                    <div style="font-size: 0.78rem; color: #475569; margin-bottom: 0.15rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{last_one}（自動）</div>
                     <div style="font-size: 1.05rem; font-weight: 700; color: #0f172a; line-height: 1.25;">{rem_100}</div>
                 </div>
                 """,
@@ -1267,7 +1308,14 @@ def render_game_page(ctx: dict):
 
         if manual_pt_mode:
             st.caption("各プレイヤーのptを直接入力できます")
-            m_cols = st.columns(2)
+            m_row_1 = st.columns(2, gap="small")
+            with m_row_1[0]:
+                st.markdown('<span class="force-2x2-row"></span>', unsafe_allow_html=True)
+            m_row_2 = st.columns(2, gap="small")
+            with m_row_2[0]:
+                st.markdown('<span class="force-2x2-row"></span>', unsafe_allow_html=True)
+            m_cells = [m_row_1[0], m_row_1[1], m_row_2[0], m_row_2[1]]
+
             override_map: dict[str, int] = {}
             for idx, r in enumerate(computed_results):
                 p_name = r["player"]
@@ -1275,7 +1323,7 @@ def render_game_page(ctx: dict):
                 ov_key = f"pt_override_{scope_tag}_{p_name}"
                 if ov_key not in st.session_state:
                     st.session_state[ov_key] = auto_pt
-                with m_cols[idx % 2]:
+                with m_cells[idx % 4]:
                     ov_val = st.number_input(
                         f"{p_name} pt",
                         min_value=-999,
@@ -1458,34 +1506,49 @@ def render_game_page(ctx: dict):
             else {}
         )
         games_list = parse_games(all_data, session_id)
-        if active_table_name and g_table_map:
-            allowed_gids = {
-                str(gid)
-                for gid, _ in games_list
-                if g_table_map.get(str(gid)) == active_table_name
-            }
-            game_order_map = {
-                str(r_no): f"{active_table_name} {r_no}回戦"
-                for gid, r_no in games_list
-                if str(gid) in allowed_gids
-            }
-        else:
-            game_order_map = {}
+
+        table_round_counters: dict[str, int] = {}
+        game_order_map: dict[str, str] = {}
+        allowed_r_nos: set[str] = set()
+
+        for gid, r_no in games_list:
+            gid_str = str(gid)
+            r_no_str = str(r_no)
+            t_name = g_table_map.get(gid_str, "")
+
+            if t_name:
+                table_round_counters[t_name] = (
+                    table_round_counters.get(t_name, 0) + 1
+                )
+                local_round = table_round_counters[t_name]
+                # 「A卓」→「A1」、「B卓」→「B1」にする（末尾の「卓」を外した表記）
+                prefix = re.sub(r"卓$", "", str(t_name).strip())
+                disp_round = f"{prefix}{local_round}"
+            else:
+                disp_round = f"{r_no_str}回戦"
+
+            if not active_table_name or t_name == active_table_name:
+                game_order_map[r_no_str] = disp_round
+                allowed_r_nos.add(r_no_str)
 
         rows = parse_session_results(all_data, session_id)
         if rows:
             df = pd.DataFrame(rows, columns=["回戦", "プレイヤー", "pt"])
+            if active_table_name and g_table_map:
+                df = df[df["回戦"].astype(str).isin(allowed_r_nos)].copy()
             if game_order_map:
-                df = (
-                    df[df["回戦"].astype(str).isin(game_order_map.keys())]
-                    .copy()
+                df["回戦"] = (
+                    df["回戦"].astype(str).map(game_order_map).fillna(df["回戦"])
                 )
-                df["回戦"] = df["回戦"].astype(str).map(game_order_map)
             if not df.empty:
+                order_labels = list(dict.fromkeys(game_order_map.values()))
                 table = df.pivot(
                     index="回戦", columns="プレイヤー", values="pt"
                 ).fillna(0)
                 table = table.astype(int)
+                existing_idx = [lbl for lbl in order_labels if lbl in table.index]
+                extra_idx = [lbl for lbl in table.index if lbl not in existing_idx]
+                table = table.reindex(existing_idx + extra_idx)
                 table.loc["合計"] = table.sum()
                 st.dataframe(table, width="stretch")
             else:

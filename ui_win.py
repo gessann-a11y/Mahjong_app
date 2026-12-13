@@ -81,6 +81,7 @@ PINNED_LAYOUT_YAKU = (
     | set(HAN3_PLUS_PRIORITY_ORDER)
 )
 UNSELECTED_TABLE_LABEL = "— 卓を選択してください —"
+UNLINKED_SESSION_LABEL = "対局に紐付けずに記録"
 
 
 def _extract_row_han(row: pd.Series, hand_type: str) -> int | None:
@@ -423,7 +424,7 @@ def render_win_page(ctx: dict):
     session_id = None
     session_players = []
     if sessions:
-        session_options = {"記録しない（通算扱い）": None} | {
+        session_options = {UNLINKED_SESSION_LABEL: None} | {
             f"{d} (ID:{sid})": sid for sid, d in sessions
         }
         labels = list(session_options.keys())
@@ -435,7 +436,7 @@ def render_win_page(ctx: dict):
             )
             st.session_state["win_session_select"] = labels[default_idx]
         elif st.session_state["win_session_select"] not in labels:
-            st.session_state["win_session_select"] = "記録しない（通算扱い）"
+            st.session_state["win_session_select"] = UNLINKED_SESSION_LABEL
 
         selected_ses_label = st.selectbox(
             "対局日",
@@ -446,6 +447,10 @@ def render_win_page(ctx: dict):
         session_id = session_options[selected_ses_label]
         if session_id is not None:
             session_players = parse_session_players(all_data, session_id)
+        else:
+            st.caption(
+                "対局日なしで保存され、個人の通算和了・役データとして記録されます。"
+            )
 
     table_assignments = (
         get_table_assignments_fn(all_data, session_id)
