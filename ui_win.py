@@ -513,6 +513,7 @@ def render_win_page(ctx: dict):
     if "win_player_seg" not in st.session_state:
         st.session_state["win_player_seg"] = None
 
+    st.caption("和了者")
     picked_primary = st.segmented_control(
         "和了者",
         primary_players,
