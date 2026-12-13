@@ -382,7 +382,9 @@ def render_win_page(ctx: dict):
             st.stop()
         selected_win_table = picked_win_table
         assigned_table_players = [
-            p for p in table_assignments.get(selected_win_table, []) if p in all_players
+            p
+            for p in table_assignments.get(selected_win_table, [])
+            if p in all_players
         ]
 
     table_players: list[str] = []
@@ -415,7 +417,9 @@ def render_win_page(ctx: dict):
         if st.session_state.get("win_player_seg") not in primary_players:
             st.session_state["win_player_seg"] = None
         if "win_player_other_select" not in st.session_state:
-            st.session_state["win_player_other_select"] = "— 並んでいる人から選ぶ —"
+            st.session_state["win_player_other_select"] = (
+                "— 並んでいる人から選ぶ —"
+            )
 
     if "win_player_seg" not in st.session_state:
         st.session_state["win_player_seg"] = None
@@ -511,39 +515,59 @@ def render_win_page(ctx: dict):
     if has_pinfu:
         probe_selected["ピンフ"] = 1
 
-    effective_fu_presets = [
-        p for p in fu_presets if (has_chitoitsu or str(p).strip() != "25")
+    # 25符は常に表示し、七対子未選択時はグレーアウト（disabled）にする
+    display_fu_presets: list[str] = []
+    for p in fu_presets:
+        p_str = str(p).strip()
+        if p_str not in display_fu_presets:
+            display_fu_presets.append(p_str)
+    if "25" not in display_fu_presets:
+        if "30" in display_fu_presets:
+            display_fu_presets.insert(display_fu_presets.index("30"), "25")
+        else:
+            display_fu_presets.append("25")
+
+    selectable_fu_presets = [
+        p for p in display_fu_presets if (has_chitoitsu or str(p).strip() != "25")
     ]
-    if not effective_fu_presets:
-        effective_fu_presets = list(fu_presets)
+    if not selectable_fu_presets:
+        selectable_fu_presets = list(display_fu_presets)
 
     auto_fu_target = _resolve_target_fu_preset(
         selected=probe_selected,
         win_type=win_type,
         hand_type=hand_type,
-        available_presets=effective_fu_presets,
+        available_presets=selectable_fu_presets,
     )
     rule_sig = (win_type, hand_type, has_chitoitsu, has_pinfu)
     prev_rule_sig = st.session_state.get("win_fu_rule_sig")
+    cur_fu_state = st.session_state.get("win_fu_preset")
+
     if prev_rule_sig != rule_sig:
         st.session_state["win_fu_rule_sig"] = rule_sig
-        if st.session_state.get("win_fu_preset") != "その他":
+        if cur_fu_state != "その他":
             st.session_state["win_fu_preset"] = auto_fu_target
-        elif (
-            st.session_state.get("win_fu_preset") not in effective_fu_presets
-            and st.session_state.get("win_fu_preset") != "その他"
-        ):
-            st.session_state["win_fu_preset"] = auto_fu_target
+    elif (
+        not has_chitoitsu
+        and cur_fu_state is not None
+        and str(cur_fu_state).strip() == "25"
+    ):
+        st.session_state["win_fu_preset"] = auto_fu_target
+
+    disabled_fu_options = [] if has_chitoitsu else ["25"]
 
     st.caption(f"符（自動判定：{auto_fu_target}符）")
     fu_choice = st.segmented_control(
         "符",
-        effective_fu_presets,
+        display_fu_presets,
         default=auto_fu_target,
+        disabled=disabled_fu_options,
         label_visibility="collapsed",
         key="win_fu_preset",
     )
-    if not fu_choice:
+    if not fu_choice or (
+        not has_chitoitsu and str(fu_choice).strip() == "25"
+    ):
         fu_choice = auto_fu_target
 
     if fu_choice == "その他":
@@ -692,7 +716,11 @@ def render_win_page(ctx: dict):
     if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns:
         for _, row in yaku_df.iterrows():
             raw_y = str(row.get("役名", "")).strip()
-            if not raw_y or raw_y in EXCLUDED_SINGLE_HONORS or raw_y in DORA_ALIAS_NAMES:
+            if (
+                not raw_y
+                or raw_y in EXCLUDED_SINGLE_HONORS
+                or raw_y in DORA_ALIAS_NAMES
+            ):
                 continue
             y_name = _normalize_yaku_display_name(raw_y, all_yaku_names)
             if (
@@ -794,7 +822,11 @@ def render_win_page(ctx: dict):
                     else:
                         selected[name] = 1
 
-    if yaku_df is not None and not yaku_df.empty and "カテゴリ" in yaku_df.columns:
+    if (
+        yaku_df is not None
+        and not yaku_df.empty
+        and "カテゴリ" in yaku_df.columns
+    ):
         categories = list(yaku_df["カテゴリ"].dropna().unique())
         excluded_from_cat = (
             set(consolidated_names)
@@ -891,7 +923,14 @@ def render_win_page(ctx: dict):
         if _is_disabled_for_selection(
             manual_yaku_name, norm_manual, hand_type, win_type
         ):
-            reason = "ロン" if (win_type == "ロン" and {manual_yaku_name, norm_manual} & TSUMO_YAKU_NAMES) else "鳴き"
+            reason = (
+                "ロン"
+                if (
+                    win_type == "ロン"
+                    and {manual_yaku_name, norm_manual} & TSUMO_YAKU_NAMES
+                )
+                else "鳴き"
+            )
             st.caption(f"※ 「{norm_manual}」は{reason}では選択できません")
         elif norm_manual in selected and norm_manual != "ドラ":
             prev_han_from_master = (
@@ -964,9 +1003,9 @@ def render_win_page(ctx: dict):
 
     st.markdown(
         f'<div id="sticky-win-submit-anchor" class="win-live-mini-bar">'
-        f'<span>{html.escape(meta_line)}</span>'
+        f"<span>{html.escape(meta_line)}</span>"
         f'<span class="win-live-score-line">点数：{html.escape(score_text)}</span>'
-        f'</div>',
+        f"</div>",
         unsafe_allow_html=True,
     )
     if st.button(
