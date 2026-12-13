@@ -239,14 +239,9 @@ def get_today_jst_str() -> str:
 
 def pick_default_session_label(
     sessions: list[tuple[int, str]], today_str: str
-) -> str | None:
-    if not sessions:
-        return None
-    today_labels = [f"{d} (ID:{sid})" for sid, d in sessions if d == today_str]
-    if today_labels:
-        return today_labels[0]
-    latest_sid, latest_date = sessions[0]
-    return f"{latest_date} (ID:{latest_sid})"
+) -> str:
+    # ID:1 などに勝手に固定されないよう、既定は未選択ラベルにする
+    return UNSELECTED_SESSION_LABEL
 
 
 def get_next_table_name(existing_names: list[str]) -> str:
@@ -1178,6 +1173,7 @@ def _clear_all_session_selectors_for_new_day():
     st.session_state["win_session_keep_unselected"] = True
     st.session_state["today_results_session_select"] = UNSELECTED_SESSION_LABEL
     st.session_state["today_results_session_keep_unselected"] = True
+    st.session_state.pop("pending_session_select", None)
 
 
 today_str = get_today_jst_str()
@@ -1282,6 +1278,9 @@ if st.session_state.pop("scroll_top_requested", False):
 
 if st.session_state.pop("win_reset_requested", False):
     reset_win_form_state(st.session_state.get("last_default_win_player"))
+    st.session_state["win_session_select"] = UNSELECTED_SESSION_LABEL
+    st.session_state["win_session_keep_unselected"] = True
+    st.session_state.pop("pending_session_select", None)
 
 if "pending_win" not in st.session_state:
     st.session_state.pending_win = None
@@ -1308,6 +1307,9 @@ if (
             book_target=active_book,
         )
         reset_win_form_state(st.session_state.get("last_default_win_player"))
+        st.session_state["win_session_select"] = UNSELECTED_SESSION_LABEL
+        st.session_state["win_session_keep_unselected"] = True
+        st.session_state.pop("pending_session_select", None)
         st.session_state.pending_win = None
         st.session_state["scroll_top_requested"] = True
         try:
@@ -1341,11 +1343,7 @@ if (
 yaku_df = cached_yaku_master()
 all_data = load_all_data_with_fallback(active_book)
 sessions = parse_sessions(all_data)
-default_session_label = (
-    UNSELECTED_SESSION_LABEL
-    if st.session_state.get("hanchou_session_keep_unselected", False)
-    else pick_default_session_label(sessions, today_str)
-)
+default_session_label = pick_default_session_label(sessions, today_str)
 
 if "pending_session_select" in st.session_state:
     pending_sel = st.session_state.pop("pending_session_select")
