@@ -196,10 +196,7 @@ def render_win_page(ctx: dict):
     selected_win_table: str | None = None
     if table_assignments:
         t_names = list(table_assignments.keys())
-        win_table_options = [
-            UNSELECTED_TABLE_LABEL,
-            "全卓",
-        ] + t_names
+        win_table_options = [UNSELECTED_TABLE_LABEL] + t_names
         picked_win_table = st.selectbox(
             "卓を選択（A卓・B卓…）",
             win_table_options,
@@ -210,8 +207,7 @@ def render_win_page(ctx: dict):
                 "現在、卓は未選択状態です。「A卓」「B卓」などから和了があった卓を選択してください。"
             )
             st.stop()
-        if picked_win_table != "全卓":
-            selected_win_table = picked_win_table
+        selected_win_table = picked_win_table
 
     session_members = (
         parse_session_players(all_data, session_id)
@@ -245,7 +241,7 @@ def render_win_page(ctx: dict):
 
     candidate_sig = (
         str(session_id),
-        str(selected_win_table or "ALL"),
+        str(selected_win_table or "DEFAULT"),
         tuple(candidate_players[:6]),
         tuple(players),
     )
