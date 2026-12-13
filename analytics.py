@@ -83,8 +83,6 @@ def _estimate_win_points(
     if base >= 2000:
         return 8000
     rounded_base = ((base + 99) // 100) * 100
-    if win_type == "ロン":
-        return ((rounded_base * 4) + 99) // 100 * 100
     return ((rounded_base * 4) + 99) // 100 * 100
 
 
