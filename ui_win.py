@@ -30,6 +30,7 @@ NAKI_DISABLED_YAKU = set(RIICHI_PRIORITY_ORDER) | TSUMO_YAKU_NAMES | {
     "チートイツ",
 }
 BOTTOM_YAKU_ORDER = [
+    "三色同刻",
     "ホンイツ",
     "混一色",
     "チンイツ",
@@ -40,7 +41,6 @@ LOW_FREQ_YAKU_ORDER = [
     "嶺上開花",
     "小三元",
     "三槓子",
-    "三色同刻",
 ]
 UNSELECTED_TABLE_LABEL = "— 卓を選択してください —"
 
@@ -65,6 +65,8 @@ def _normalize_yaku_display_name(raw_name: str, existing_names: set[str]) -> str
         return "ドラ"
     if clean == "平和" and "ピンフ" in existing_names:
         return "ピンフ"
+    if clean in {"一盃口", "イーペーコー"} and "一盃口" in existing_names:
+        return "一盃口"
     return clean
 
 
@@ -681,18 +683,6 @@ def render_win_page(ctx: dict):
         ):
             riichi_ordered.append(r_clean)
 
-    quick_ordered: list[str] = []
-    for q in quick_yaku_candidates:
-        q_clean = _normalize_yaku_display_name(q, all_yaku_names)
-        if (
-            q_clean in all_yaku_names
-            and q_clean not in DORA_ALIAS_NAMES
-            and q_clean not in EXCLUDED_SINGLE_HONORS
-            and q_clean not in riichi_ordered
-            and q_clean not in quick_ordered
-        ):
-            quick_ordered.append(q_clean)
-
     bottom_ordered: list[str] = []
     for b_name in BOTTOM_YAKU_ORDER:
         b_clean = _normalize_yaku_display_name(b_name, all_yaku_names)
@@ -701,13 +691,27 @@ def render_win_page(ctx: dict):
             and b_clean not in DORA_ALIAS_NAMES
             and b_clean not in EXCLUDED_SINGLE_HONORS
             and b_clean not in riichi_ordered
-            and b_clean not in quick_ordered
             and b_clean not in bottom_ordered
         ):
             bottom_ordered.append(b_clean)
 
-    already_picked = set(riichi_ordered) | set(quick_ordered) | set(bottom_ordered)
     low_freq_set = set(LOW_FREQ_YAKU_ORDER)
+    bottom_set = set(bottom_ordered)
+
+    quick_ordered: list[str] = []
+    for q in quick_yaku_candidates:
+        q_clean = _normalize_yaku_display_name(q, all_yaku_names)
+        if (
+            q_clean in all_yaku_names
+            and q_clean not in DORA_ALIAS_NAMES
+            and q_clean not in EXCLUDED_SINGLE_HONORS
+            and q_clean not in riichi_ordered
+            and q_clean not in bottom_set
+            and q_clean not in quick_ordered
+        ):
+            quick_ordered.append(q_clean)
+
+    already_picked = set(riichi_ordered) | set(quick_ordered) | set(bottom_ordered)
 
     han1_names: list[str] = []
     han2_names: list[str] = []
@@ -756,10 +760,26 @@ def render_win_page(ctx: dict):
         if lf_rem not in low_freq_ordered:
             low_freq_ordered.append(lf_rem)
 
-    # ホンイツ・チンイツは一番下（末尾）に配置
+    # 一盃口をピンフの直下に配置し、末尾を 三色同刻 → ホンイツ → チンイツ の順に並べる
+    reordered_quick: list[str] = []
+    ipeiko_name = _normalize_yaku_display_name("一盃口", all_yaku_names)
+    has_ipeiko_in_master = (
+        ipeiko_name in all_yaku_names
+        and ipeiko_name not in riichi_ordered
+        and ipeiko_name not in bottom_set
+    )
+    for q_name in quick_ordered:
+        if has_ipeiko_in_master and q_name == ipeiko_name:
+            continue
+        reordered_quick.append(q_name)
+        if has_ipeiko_in_master and q_name == "ピンフ":
+            reordered_quick.append(ipeiko_name)
+    if has_ipeiko_in_master and ipeiko_name not in reordered_quick:
+        reordered_quick.append(ipeiko_name)
+
     consolidated_names = (
         riichi_ordered
-        + quick_ordered
+        + reordered_quick
         + han1_names
         + han2_names
         + low_freq_ordered
@@ -834,7 +854,7 @@ def render_win_page(ctx: dict):
             set(consolidated_names)
             | DORA_ALIAS_NAMES
             | EXCLUDED_SINGLE_HONORS
-            | {"平和"}
+            | {"平和", "イーペーコー"}
         )
 
         for category in categories:
