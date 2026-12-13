@@ -2,6 +2,8 @@ import re
 import pandas as pd
 import streamlit as st
 
+UNSELECTED_SESSION_LABEL = "— 対局日を選択してください —"
+
 
 def _safe_key(text: str) -> str:
     return re.sub(r"[^0-9A-Za-z_\u3040-\u30ff\u4e00-\u9fff]", "_", str(text))
@@ -489,7 +491,7 @@ def render_game_page(ctx: dict):
             if any(k.startswith(pfx) for pfx in game_prefixes):
                 st.session_state.pop(k, None)
         st.session_state.pop("confirm_delete_game", None)
-        st.session_state["hanchou_session_select"] = None
+        st.session_state["hanchou_session_select"] = UNSELECTED_SESSION_LABEL
         st.session_state["hanchou_session_cleared_by_end_day"] = True
 
     st.markdown(
@@ -531,20 +533,18 @@ def render_game_page(ctx: dict):
         st.stop()
 
     session_options = {f"{d} (ID:{sid})": sid for sid, d in sessions}
-    labels = list(session_options.keys())
+    labels = [UNSELECTED_SESSION_LABEL] + list(session_options.keys())
 
     if st.session_state.pop("hanchou_session_cleared_by_end_day", False):
-        st.session_state["hanchou_session_select"] = None
-        select_idx = None
+        st.session_state["hanchou_session_select"] = UNSELECTED_SESSION_LABEL
+        select_idx = 0
     elif "hanchou_session_select" in st.session_state:
         cur_val = st.session_state["hanchou_session_select"]
-        if cur_val is None:
-            select_idx = None
-        elif cur_val in labels:
+        if cur_val in labels:
             select_idx = labels.index(cur_val)
         else:
-            st.session_state["hanchou_session_select"] = None
-            select_idx = None
+            st.session_state["hanchou_session_select"] = UNSELECTED_SESSION_LABEL
+            select_idx = 0
     else:
         select_idx = (
             labels.index(default_session_label)
@@ -556,11 +556,10 @@ def render_game_page(ctx: dict):
         "対局日",
         labels,
         index=select_idx,
-        placeholder="対局日を選択してください（未選択）",
         key="hanchou_session_select",
     )
 
-    if not selected_label:
+    if not selected_label or selected_label == UNSELECTED_SESSION_LABEL:
         st.caption(
             "現在、対局日は未選択状態です。上の欄から対局日を選択してください。"
         )

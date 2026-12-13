@@ -1068,7 +1068,7 @@ if st.session_state.pop("end_day_reset_requested", False):
         st.session_state.pop(ek, None)
 
     st.session_state["end_day_game_reset_flag"] = True
-    st.session_state["hanchou_session_select"] = None
+    st.session_state["hanchou_session_select"] = "— 対局日を選択してください —"
     st.session_state["hanchou_session_cleared_by_end_day"] = True
     st.session_state["session_manager_select"] = None
     st.session_state["session_manager_cleared_by_end_day"] = True
