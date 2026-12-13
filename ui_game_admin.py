@@ -1089,10 +1089,7 @@ def render_game_page(ctx: dict):
         if key not in st.session_state:
             st.session_state[key] = 250
 
-<<<<<<< HEAD
-=======
     # 2行×2列で確実に配置
->>>>>>> parent of c5b0470 (update)
     scores_100: dict[str, int] = {}
     grid_row_1 = st.columns(2, gap="small")
     grid_row_2 = st.columns(2, gap="small")
