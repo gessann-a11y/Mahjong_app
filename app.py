@@ -110,8 +110,8 @@ if "pending_write_queue" not in st.session_state:
 
 active_book = st.session_state.active_spreadsheet
 
-st.title("🀄 雀譜")
-st.caption(f"対局戦績・和了役・相性分析 ｜ 接続先: {active_book}")
+st.title("🀄 習慣中年雀譜")
+st.caption(f"対局/成績管理・AI分析 ｜ 接続先: {active_book}")
 
 MENU_PAGES = [
     "プレイヤー管理",
