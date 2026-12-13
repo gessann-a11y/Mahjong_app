@@ -2,6 +2,7 @@ import inspect
 import re
 import pandas as pd
 import streamlit as st
+import random
 
 UNSELECTED_SESSION_LABEL = "— 対局日を選択してください —"
 UNSELECTED_TABLE_LABEL = "— 卓を選択してください —"
@@ -591,6 +592,9 @@ def _render_multi_table_editor(
         if t_key not in base_names and t_key not in extra_tables:
             extra_tables.append(t_key)
 
+    active_table_names = base_names + extra_tables
+    auto_applied_key = f"auto_split_applied_{session_id}"
+
     add_col, reset_col = st.columns([1.8, 1.2])
     with add_col:
         if st.button(
@@ -599,9 +603,9 @@ def _render_multi_table_editor(
             width="stretch",
         ):
             next_t = (
-                get_next_table_name_fn(base_names + extra_tables)
+                get_next_table_name_fn(active_table_names)
                 if callable(get_next_table_name_fn)
-                else f"{len(base_names) + len(extra_tables) + 1}卓"
+                else f"{len(active_table_names) + 1}卓"
             )
             extra_tables.append(next_t)
             st.session_state[extra_tables_key] = extra_tables
@@ -612,22 +616,23 @@ def _render_multi_table_editor(
             key=f"auto_split_tables_btn_{session_id}",
             width="stretch",
         ):
-            active_names = base_names + extra_tables
-            auto_map: dict[str, list[str]] = {t: [] for t in active_names}
-            for idx, m_name in enumerate(members):
-                t_idx = min(idx // 4, len(active_names) - 1)
-                auto_map[active_names[t_idx]].append(m_name)
-            for t_name in active_names:
+            shuffled_members = random.sample(members, len(members))
+            auto_map: dict[str, list[str]] = {t: [] for t in active_table_names}
+            for idx, m_name in enumerate(shuffled_members):
+                t_idx = min(idx // 4, len(active_table_names) - 1)
+                auto_map[active_table_names[t_idx]].append(m_name)
+            for t_name in active_table_names:
                 st.session_state[
                     f"table_assign_{session_id}_{_safe_key(t_name)}"
                 ] = auto_map[t_name]
+            st.session_state[auto_applied_key] = True
             st.rerun()
 
-    active_table_names = base_names + extra_tables
+    just_auto_split = bool(st.session_state.pop(auto_applied_key, False))
+
     current_values: dict[str, list[str]] = {}
     used_so_far: set[str] = set()
 
-    # 1巡目: 既存stateまたは初期割り当てを整理し、2卓構成時や末尾卓への残数自動流し込みを行う
     for t_name in active_table_names:
         widget_key = f"table_assign_{session_id}_{_safe_key(t_name)}"
         if widget_key in st.session_state:
@@ -639,7 +644,6 @@ def _render_multi_table_editor(
                 m for m in table_assignments.get(t_name, []) if m in members
             ]
 
-        # 先に埋まった卓と重複しないようにする
         dedup_vals: list[str] = []
         for m in raw_vals:
             if m not in used_so_far:
@@ -648,7 +652,8 @@ def _render_multi_table_editor(
         current_values[t_name] = dedup_vals
 
     # 2卓構成で、1卓目（A卓）に4人選ばれているときは、2卓目（B卓）に残りを自動セットする
-    if len(active_table_names) == 2:
+    # （直前に「4人ずつ自動振り分け」を押したターンはシャッフル結果をそのまま維持する）
+    if not just_auto_split and len(active_table_names) == 2:
         t1, t2 = active_table_names
         if len(current_values[t1]) == 4:
             rem_for_t2 = [m for m in members if m not in current_values[t1]]
@@ -668,9 +673,10 @@ def _render_multi_table_editor(
             if other_t != t_name
             for m in m_list
         }
-        # 他の卓で選ばれた人を除き、自卓の現在選択は常に候補に含める
         available_options = [
-            m for m in members if (m not in other_assigned or m in current_values[t_name])
+            m
+            for m in members
+            if (m not in other_assigned or m in current_values[t_name])
         ]
         valid_current = [
             m for m in current_values[t_name] if m in available_options
