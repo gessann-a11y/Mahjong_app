@@ -862,9 +862,12 @@ def render_win_page(ctx: dict):
             selected[norm_manual] = manual_yaku_han
             extra_manual_han += manual_yaku_han
 
+    has_selected_yaku = bool(selected)
     han_val = max(1, base_auto_han + extra_manual_han)
 
-    if callable(calc_score_summary_fn):
+    if not has_selected_yaku:
+        score_text = "ー"
+    elif callable(calc_score_summary_fn):
         score_text = calc_score_summary_fn(
             han=han_val,
             fu=fu_val,
@@ -884,17 +887,19 @@ def render_win_page(ctx: dict):
     method_label = (
         f"ロン→{loser}" if (win_type == "ロン" and loser) else win_type
     )
-    yaku_summary = (
-        "、".join(
+    if has_selected_yaku:
+        yaku_summary = "、".join(
             f"{k}×{v}" if k in special_yaku else k
             for k, v in selected.items()
         )
-        if selected
-        else "役未選択"
-    )
+        han_fu_label = f"{han_val}翻 {fu_val}符"
+    else:
+        yaku_summary = "役未選択"
+        han_fu_label = "ー翻 ー符"
+
     meta_line = (
         f"{table_prefix}【{player_disp}】{method_label}／{hand_type}｜"
-        f"{yaku_summary}（{han_val}翻 {fu_val}符）"
+        f"{yaku_summary}（{han_fu_label}）"
     )
 
     st.markdown(
