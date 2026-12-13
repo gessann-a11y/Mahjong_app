@@ -606,7 +606,7 @@ def render_player_page(ctx: dict):
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
 
-    st.header("プレイヤー管理")
+    st.header("雀士登録")
 
     with st.form("add_player_form", clear_on_submit=True):
         player_name = st.text_input("プレイヤー名", placeholder="例：田中")
@@ -908,7 +908,7 @@ def render_session_page(ctx: dict):
                 ]
 
             if not players:
-                st.warning("先に「プレイヤー管理」からプレイヤーを登録してください")
+                st.warning("先に「雀士登録」からプレイヤーを登録してください")
             else:
                 members = st.multiselect(
                     "その日の参加者（4人 / 8人 / 12人など全員選択可）",

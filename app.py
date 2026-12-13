@@ -114,12 +114,12 @@ st.title("🀄 習慣中年雀譜")
 st.caption(f"対局/成績管理・AI分析 ｜ 接続先: {active_book}")
 
 MENU_PAGES = [
-    "プレイヤー管理",
+    "雀士登録",
     "対局日管理",
     "半荘登録",
     "和了登録",
     "本日の結果",
-    "分析",
+    "闘牌データ分析",
     "点数一覧",
 ]
 
@@ -1444,7 +1444,7 @@ ctx = {
     "parse_deal_in_matrix": parse_deal_in_matrix,
 }
 
-if page == "プレイヤー管理":
+if page == "雀士登録":
     render_player_page(ctx)
 elif page == "対局日管理":
     render_session_page(ctx)
@@ -1454,7 +1454,7 @@ elif page == "和了登録":
     render_win_page(ctx)
 elif page == "本日の結果":
     render_today_results_page(ctx)
-elif page == "分析":
+elif page == "闘牌データ分析":
     render_analysis_page(ctx)
 elif page == "点数一覧":
     render_score_table_page(ctx)

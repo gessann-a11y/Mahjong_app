@@ -35,7 +35,7 @@ def render_analysis_page(ctx: dict):
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
 
-    st.header("分析")
+    st.header("闘牌データ分析")
 
     players = parse_players(all_data)
     if not players:
@@ -706,7 +706,7 @@ def render_analysis_page(ctx: dict):
             ]
             if unregistered:
                 st.warning(
-                    "未登録のプレイヤー名が含まれています（先に「プレイヤー管理」へ追加すると成績表の列にも表示されます）："
+                    "未登録のプレイヤー名が含まれています（先に「雀士登録」へ追加すると成績表の列にも表示されます）："
                     + "、".join(unregistered)
                 )
 
