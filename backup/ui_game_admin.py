@@ -2,6 +2,7 @@ import inspect
 import re
 import pandas as pd
 import streamlit as st
+import random
 
 UNSELECTED_SESSION_LABEL = "— 対局日を選択してください —"
 UNSELECTED_TABLE_LABEL = "— 卓を選択してください —"
@@ -578,7 +579,7 @@ def _render_multi_table_editor(
 ) -> dict[str, list[str]]:
     st.markdown("**卓分け設定（A卓・B卓…）**")
     st.caption(
-        "参加者が5人以上のため、卓ごとのメンバーを分けられます。途中の卓替え・メンバー入れ替えもここから更新できます。"
+        "他の卓で選ばれた人は候補から外れるため、残った人から選べます。8人ならA卓4人を選ぶとB卓に残り4人が自動で入ります。"
     )
 
     extra_tables_key = f"extra_tables_{session_id}"
@@ -591,6 +592,9 @@ def _render_multi_table_editor(
         if t_key not in base_names and t_key not in extra_tables:
             extra_tables.append(t_key)
 
+    active_table_names = base_names + extra_tables
+    auto_applied_key = f"auto_split_applied_{session_id}"
+
     add_col, reset_col = st.columns([1.8, 1.2])
     with add_col:
         if st.button(
@@ -599,9 +603,9 @@ def _render_multi_table_editor(
             width="stretch",
         ):
             next_t = (
-                get_next_table_name_fn(base_names + extra_tables)
+                get_next_table_name_fn(active_table_names)
                 if callable(get_next_table_name_fn)
-                else f"{len(base_names) + len(extra_tables) + 1}卓"
+                else f"{len(active_table_names) + 1}卓"
             )
             extra_tables.append(next_t)
             st.session_state[extra_tables_key] = extra_tables
@@ -612,38 +616,82 @@ def _render_multi_table_editor(
             key=f"auto_split_tables_btn_{session_id}",
             width="stretch",
         ):
-            active_names = base_names + extra_tables
-            auto_map: dict[str, list[str]] = {t: [] for t in active_names}
-            for idx, m_name in enumerate(members):
-                t_idx = min(idx // 4, len(active_names) - 1)
-                auto_map[active_names[t_idx]].append(m_name)
-            for t_name in active_names:
+            shuffled_members = random.sample(members, len(members))
+            auto_map: dict[str, list[str]] = {t: [] for t in active_table_names}
+            for idx, m_name in enumerate(shuffled_members):
+                t_idx = min(idx // 4, len(active_table_names) - 1)
+                auto_map[active_table_names[t_idx]].append(m_name)
+            for t_name in active_table_names:
                 st.session_state[
                     f"table_assign_{session_id}_{_safe_key(t_name)}"
                 ] = auto_map[t_name]
+            st.session_state[auto_applied_key] = True
             st.rerun()
 
-    active_table_names = base_names + extra_tables
-    updated_map: dict[str, list[str]] = {}
-    seen_in_tables: dict[str, list[str]] = {}
+    just_auto_split = bool(st.session_state.pop(auto_applied_key, False))
+
+    current_values: dict[str, list[str]] = {}
+    used_so_far: set[str] = set()
 
     for t_name in active_table_names:
         widget_key = f"table_assign_{session_id}_{_safe_key(t_name)}"
-        default_vals = [
-            m for m in table_assignments.get(t_name, []) if m in members
-        ]
-        if widget_key not in st.session_state:
-            st.session_state[widget_key] = default_vals
-        else:
-            st.session_state[widget_key] = [
+        if widget_key in st.session_state:
+            raw_vals = [
                 m for m in st.session_state[widget_key] if m in members
             ]
+        else:
+            raw_vals = [
+                m for m in table_assignments.get(t_name, []) if m in members
+            ]
+
+        dedup_vals: list[str] = []
+        for m in raw_vals:
+            if m not in used_so_far:
+                dedup_vals.append(m)
+                used_so_far.add(m)
+        current_values[t_name] = dedup_vals
+
+    # 2卓構成で、1卓目（A卓）に4人選ばれているときは、2卓目（B卓）に残りを自動セットする
+    # （直前に「4人ずつ自動振り分け」を押したターンはシャッフル結果をそのまま維持する）
+    if not just_auto_split and len(active_table_names) == 2:
+        t1, t2 = active_table_names
+        if len(current_values[t1]) == 4:
+            rem_for_t2 = [m for m in members if m not in current_values[t1]]
+            current_values[t2] = rem_for_t2
+            st.session_state[f"table_assign_{session_id}_{_safe_key(t2)}"] = (
+                rem_for_t2
+            )
+
+    updated_map: dict[str, list[str]] = {}
+    seen_in_tables: dict[str, list[str]] = {}
+
+    for idx_t, t_name in enumerate(active_table_names):
+        widget_key = f"table_assign_{session_id}_{_safe_key(t_name)}"
+        other_assigned = {
+            m
+            for other_t, m_list in current_values.items()
+            if other_t != t_name
+            for m in m_list
+        }
+        available_options = [
+            m
+            for m in members
+            if (m not in other_assigned or m in current_values[t_name])
+        ]
+        valid_current = [
+            m for m in current_values[t_name] if m in available_options
+        ]
+        st.session_state[widget_key] = valid_current
+
+        rem_count = len([m for m in members if m not in other_assigned])
+        label_suffix = f"（残り {rem_count} 人から選択）" if idx_t > 0 else ""
 
         chosen = st.multiselect(
-            f"{t_name} の参加者",
-            members,
+            f"{t_name} の参加者{label_suffix}",
+            available_options,
             key=widget_key,
         )
+        current_values[t_name] = chosen
         updated_map[t_name] = chosen
         for m_name in chosen:
             seen_in_tables.setdefault(m_name, []).append(t_name)
@@ -658,15 +706,6 @@ def _render_multi_table_editor(
             )
         else:
             st.caption(f"{t_name}: 4人確定")
-
-    dup_players = {
-        m: t_list for m, t_list in seen_in_tables.items() if len(t_list) > 1
-    }
-    if dup_players:
-        dup_msg = "、".join(
-            f"{m}（{'・'.join(t_list)}）" for m, t_list in dup_players.items()
-        )
-        st.warning(f"複数卓に重複して入っているプレイヤーがいます: {dup_msg}")
 
     unassigned = [m for m in members if m not in seen_in_tables]
     if unassigned:
@@ -1117,14 +1156,14 @@ def render_game_page(ctx: dict):
         rem_100 = int(1000 - sum(scores_100.values()))
         scores_100[last_one] = rem_100
         with grid_cells[3]:
-            st.number_input(
-                f"{last_one}（自動）",
-                min_value=-500,
-                max_value=2500,
-                value=rem_100,
-                step=1,
-                disabled=True,
-                key=f"score_100_auto_disp_{scope_tag}_{last_one}",
+            st.markdown(
+                f"""
+                <div style="border: 1px solid rgba(49, 51, 63, 0.2); border-radius: 0.5rem; padding: 0.45rem 0.65rem; background-color: #f8fafc; margin-bottom: 0.35rem;">
+                    <div style="font-size: 0.78rem; color: #475569; margin-bottom: 0.15rem;">{last_one}（自動）</div>
+                    <div style="font-size: 1.05rem; font-weight: 700; color: #0f172a; line-height: 1.25;">{rem_100}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
             )
 
         if rem_100 < -100 or rem_100 > 1200:
@@ -1209,8 +1248,10 @@ def render_game_page(ctx: dict):
 
     computed_results: list[dict] = []
     final_results: list[dict] = []
+    preview_rows: list[dict] = []
+    is_valid_100k = sum(scores.values()) == 100000
 
-    if sum(scores.values()) == 100000:
+    if is_valid_100k:
         computed_results = calc_points(
             scores,
             rank_order,
@@ -1259,19 +1300,33 @@ def render_game_page(ctx: dict):
         else:
             final_results = computed_results
 
-        with st.expander("計算プレビュー（順位・pt）", expanded=False):
-            prev_df = pd.DataFrame(
-                [
-                    {
-                        "順位": r["rank"],
-                        "プレイヤー": r["player"],
-                        "素点": f"{r['score']:,}",
-                        "pt": f"{int(r['point']):+d}",
-                    }
-                    for r in final_results
-                ]
+        preview_rows = [
+            {
+                "順位": r["rank"],
+                "プレイヤー": r["player"],
+                "素点": f"{r['score']:,}",
+                "pt": f"{int(r['point']):+d}",
+            }
+            for r in final_results
+        ]
+    else:
+        for idx, p_name in enumerate(rank_order, start=1):
+            sc_val = int(scores[p_name])
+            preview_rows.append(
+                {
+                    "順位": idx,
+                    "プレイヤー": p_name,
+                    "素点": f"{sc_val:,}",
+                    "pt": "—",
+                }
             )
-            st.dataframe(prev_df, hide_index=True, width="stretch")
+
+    st.markdown("**計算プレビュー（順位・pt）**")
+    if not is_valid_100k:
+        st.caption(
+            f"現在の入力値（合計 {total_100} / 1000）を反映中。合計1000になるとptを計算します。"
+        )
+    st.dataframe(pd.DataFrame(preview_rows), hide_index=True, width="stretch")
 
     if st.button(
         "半荘を保存",

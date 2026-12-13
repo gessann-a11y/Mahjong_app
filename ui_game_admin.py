@@ -1458,34 +1458,49 @@ def render_game_page(ctx: dict):
             else {}
         )
         games_list = parse_games(all_data, session_id)
-        if active_table_name and g_table_map:
-            allowed_gids = {
-                str(gid)
-                for gid, _ in games_list
-                if g_table_map.get(str(gid)) == active_table_name
-            }
-            game_order_map = {
-                str(r_no): f"{active_table_name} {r_no}回戦"
-                for gid, r_no in games_list
-                if str(gid) in allowed_gids
-            }
-        else:
-            game_order_map = {}
+
+        table_round_counters: dict[str, int] = {}
+        game_order_map: dict[str, str] = {}
+        allowed_r_nos: set[str] = set()
+
+        for gid, r_no in games_list:
+            gid_str = str(gid)
+            r_no_str = str(r_no)
+            t_name = g_table_map.get(gid_str, "")
+
+            if t_name:
+                table_round_counters[t_name] = (
+                    table_round_counters.get(t_name, 0) + 1
+                )
+                local_round = table_round_counters[t_name]
+                # 「A卓」→「A1」、「B卓」→「B1」にする（末尾の「卓」を外した表記）
+                prefix = re.sub(r"卓$", "", str(t_name).strip())
+                disp_round = f"{prefix}{local_round}"
+            else:
+                disp_round = f"{r_no_str}回戦"
+
+            if not active_table_name or t_name == active_table_name:
+                game_order_map[r_no_str] = disp_round
+                allowed_r_nos.add(r_no_str)
 
         rows = parse_session_results(all_data, session_id)
         if rows:
             df = pd.DataFrame(rows, columns=["回戦", "プレイヤー", "pt"])
+            if active_table_name and g_table_map:
+                df = df[df["回戦"].astype(str).isin(allowed_r_nos)].copy()
             if game_order_map:
-                df = (
-                    df[df["回戦"].astype(str).isin(game_order_map.keys())]
-                    .copy()
+                df["回戦"] = (
+                    df["回戦"].astype(str).map(game_order_map).fillna(df["回戦"])
                 )
-                df["回戦"] = df["回戦"].astype(str).map(game_order_map)
             if not df.empty:
+                order_labels = list(dict.fromkeys(game_order_map.values()))
                 table = df.pivot(
                     index="回戦", columns="プレイヤー", values="pt"
                 ).fillna(0)
                 table = table.astype(int)
+                existing_idx = [lbl for lbl in order_labels if lbl in table.index]
+                extra_idx = [lbl for lbl in table.index if lbl not in existing_idx]
+                table = table.reindex(existing_idx + extra_idx)
                 table.loc["合計"] = table.sum()
                 st.dataframe(table, width="stretch")
             else:

@@ -8,6 +8,7 @@ from ui_game_admin import render_latest_data_sync_bar
 EXCLUDED_SINGLE_HONORS = {"白", "發", "発", "中"}
 DORA_ALIAS_NAMES = {"ドラ", "赤ドラ", "裏ドラ"}
 CHITOITSU_NAMES = {"七対子", "チートイツ"}
+TSUMO_YAKU_NAMES = {"ツモ", "門前清自摸和"}
 RIICHI_PRIORITY_ORDER = [
     "リーチ",
     "立直",
@@ -17,11 +18,22 @@ RIICHI_PRIORITY_ORDER = [
     "オープンリーチ",
     "プンリー",
 ]
+NAKI_DISABLED_YAKU = set(RIICHI_PRIORITY_ORDER) | TSUMO_YAKU_NAMES | {
+    "ピンフ",
+    "平和",
+    "一発",
+    "一盃口",
+    "イーペーコー",
+    "二盃口",
+    "リャンペーコー",
+    "七対子",
+    "チートイツ",
+}
 TOP_PROMOTED_YAKU = [
-    "混一色",
     "ホンイツ",
-    "清一色",
+    "混一色",
     "チンイツ",
+    "清一色",
 ]
 LOW_FREQ_YAKU_ORDER = [
     "槍槓",
@@ -35,7 +47,7 @@ UNSELECTED_TABLE_LABEL = "— 卓を選択してください —"
 
 def _extract_row_han(row: pd.Series, hand_type: str) -> int | None:
     candidates = (
-        ["鳴き", "食い下がり", "翻", "翻数", "門前"]
+        ["門前", "鳴き", "食い下がり", "翻", "翻数"]
         if hand_type == "鳴き"
         else ["門前", "翻", "翻数", "鳴き"]
     )
@@ -54,6 +66,20 @@ def _normalize_yaku_display_name(raw_name: str, existing_names: set[str]) -> str
     if clean == "平和" and "ピンフ" in existing_names:
         return "ピンフ"
     return clean
+
+
+def _is_disabled_for_selection(
+    raw_name: str,
+    norm_name: str,
+    hand_type: str,
+    win_type: str,
+) -> bool:
+    names = {str(raw_name).strip(), str(norm_name).strip()}
+    if win_type == "ロン" and (names & TSUMO_YAKU_NAMES):
+        return True
+    if hand_type == "鳴き" and (names & NAKI_DISABLED_YAKU):
+        return True
+    return False
 
 
 def _fallback_score_summary(han: int, fu: int, win_type: str, hand_type: str) -> str:
@@ -198,6 +224,12 @@ def render_win_page(ctx: dict):
             overflow: hidden !important;
             text-overflow: ellipsis !important;
             font-size: 0.74rem !important;
+        }
+        div[data-testid="stCheckbox"] input:disabled + div,
+        div[data-testid="stCheckbox"] label:has(input:disabled) {
+            opacity: 0.38 !important;
+            color: #9ca3af !important;
+            cursor: not-allowed !important;
         }
         div[data-testid="stSegmentedControl"] {
             min-height: 1.65rem !important;
@@ -441,7 +473,15 @@ def render_win_page(ctx: dict):
         if not hand_type:
             hand_type = "門前"
 
-    # ツモ/ロンのすぐ下に符を配置
+    if win_type == "ロン":
+        for t_name in TSUMO_YAKU_NAMES:
+            st.session_state[f"quick_chk_{t_name}"] = False
+        for k in list(st.session_state.keys()):
+            if k.startswith("yaku_chk_") and any(
+                t_name in k for t_name in TSUMO_YAKU_NAMES
+            ):
+                st.session_state[k] = False
+
     has_chitoitsu = bool(
         st.session_state.get("quick_chk_七対子")
         or st.session_state.get("quick_chk_チートイツ")
@@ -453,13 +493,16 @@ def render_win_page(ctx: dict):
         )
     )
     has_pinfu = bool(
-        st.session_state.get("quick_chk_ピンフ")
-        or st.session_state.get("quick_chk_平和")
-        or any(
-            k.startswith("yaku_chk_")
-            and ("ピンフ" in k or "平和" in k)
-            and st.session_state.get(k)
-            for k in st.session_state
+        hand_type != "鳴き"
+        and (
+            st.session_state.get("quick_chk_ピンフ")
+            or st.session_state.get("quick_chk_平和")
+            or any(
+                k.startswith("yaku_chk_")
+                and ("ピンフ" in k or "平和" in k)
+                and st.session_state.get(k)
+                for k in st.session_state
+            )
         )
     )
     probe_selected = {}
@@ -517,7 +560,6 @@ def render_win_page(ctx: dict):
     else:
         fu_val = int(fu_choice)
 
-    # 放銃者は常時表示、ツモ時はグレーアウト（選択不可）
     is_tsumo = win_type == "ツモ"
     st.caption("放銃者（ツモ時は選択不可）" if is_tsumo else "放銃者")
     loser_primary = [p for p in primary_players if p != player]
@@ -565,7 +607,6 @@ def render_win_page(ctx: dict):
     st.divider()
 
     selected: dict[str, int] = {}
-    # ドラは「ドラ」のみ、1行全体を使って表示
     dora_quick_options = ["0", "1", "2", "3", "4", "5", "6〜"]
     st.caption("ドラ")
     choice_key = "dora_choice_ドラ"
@@ -730,8 +771,15 @@ def render_win_page(ctx: dict):
                     selected[name] = yh_cnt
             else:
                 q_key = f"quick_chk_{name}"
-                checked = target_col.checkbox(name, key=q_key)
-                if checked:
+                is_disabled = _is_disabled_for_selection(
+                    name, name, hand_type, win_type
+                )
+                checked = target_col.checkbox(
+                    name,
+                    key=q_key,
+                    disabled=is_disabled,
+                )
+                if checked and not is_disabled:
                     if name in special_yaku:
                         cnt = target_col.number_input(
                             f"{name}数",
@@ -785,8 +833,15 @@ def render_win_page(ctx: dict):
                     target_col = cat_cols[i % 3]
                     chk_key = f"yaku_chk_{category}_{name}"
                     cnt_key = f"yaku_cnt_{category}_{name}"
-                    checked = target_col.checkbox(name, key=chk_key)
-                    if checked:
+                    is_disabled = _is_disabled_for_selection(
+                        raw_name, name, hand_type, win_type
+                    )
+                    checked = target_col.checkbox(
+                        name,
+                        key=chk_key,
+                        disabled=is_disabled,
+                    )
+                    if checked and not is_disabled:
                         if name in special_yaku:
                             cnt = target_col.number_input(
                                 f"{name}数",
@@ -833,7 +888,12 @@ def render_win_page(ctx: dict):
         norm_manual = _normalize_yaku_display_name(
             manual_yaku_name, all_yaku_names
         )
-        if norm_manual in selected and norm_manual != "ドラ":
+        if _is_disabled_for_selection(
+            manual_yaku_name, norm_manual, hand_type, win_type
+        ):
+            reason = "ロン" if (win_type == "ロン" and {manual_yaku_name, norm_manual} & TSUMO_YAKU_NAMES) else "鳴き"
+            st.caption(f"※ 「{norm_manual}」は{reason}では選択できません")
+        elif norm_manual in selected and norm_manual != "ドラ":
             prev_han_from_master = (
                 _extract_row_han(
                     yaku_df[
@@ -862,9 +922,12 @@ def render_win_page(ctx: dict):
             selected[norm_manual] = manual_yaku_han
             extra_manual_han += manual_yaku_han
 
+    has_selected_yaku = bool(selected)
     han_val = max(1, base_auto_han + extra_manual_han)
 
-    if callable(calc_score_summary_fn):
+    if not has_selected_yaku:
+        score_text = "ー"
+    elif callable(calc_score_summary_fn):
         score_text = calc_score_summary_fn(
             han=han_val,
             fu=fu_val,
@@ -884,17 +947,19 @@ def render_win_page(ctx: dict):
     method_label = (
         f"ロン→{loser}" if (win_type == "ロン" and loser) else win_type
     )
-    yaku_summary = (
-        "、".join(
+    if has_selected_yaku:
+        yaku_summary = "、".join(
             f"{k}×{v}" if k in special_yaku else k
             for k, v in selected.items()
         )
-        if selected
-        else "役未選択"
-    )
+        han_fu_label = f"{han_val}翻 {fu_val}符"
+    else:
+        yaku_summary = "役未選択"
+        han_fu_label = "ー翻 ー符"
+
     meta_line = (
         f"{table_prefix}【{player_disp}】{method_label}／{hand_type}｜"
-        f"{yaku_summary}（{han_val}翻 {fu_val}符）"
+        f"{yaku_summary}（{han_fu_label}）"
     )
 
     st.markdown(
