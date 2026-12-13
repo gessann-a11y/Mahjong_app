@@ -27,12 +27,14 @@ NAKI_DISABLED_YAKU = set(RIICHI_PRIORITY_ORDER) | {
     "イーペーコー",
     "二盃口",
     "リャンペーコー",
+    "七対子",
+    "チートイツ",
 }
 TOP_PROMOTED_YAKU = [
-    "混一色",
     "ホンイツ",
-    "清一色",
+    "混一色",
     "チンイツ",
+    "清一色",
 ]
 LOW_FREQ_YAKU_ORDER = [
     "槍槓",
@@ -45,8 +47,9 @@ UNSELECTED_TABLE_LABEL = "— 卓を選択してください —"
 
 
 def _extract_row_han(row: pd.Series, hand_type: str) -> int | None:
+    # 並び順を門前・鳴きで固定するため、まずは「門前」の翻数を基準に判定し、無ければ「鳴き」等を見る
     candidates = (
-        ["鳴き", "食い下がり", "翻", "翻数", "門前"]
+        ["門前", "鳴き", "食い下がり", "翻", "翻数"]
         if hand_type == "鳴き"
         else ["門前", "翻", "翻数", "鳴き"]
     )
@@ -467,7 +470,6 @@ def render_win_page(ctx: dict):
         if not hand_type:
             hand_type = "門前"
 
-    # ツモ/ロンのすぐ下に符を配置
     has_chitoitsu = bool(
         st.session_state.get("quick_chk_七対子")
         or st.session_state.get("quick_chk_チートイツ")
@@ -546,7 +548,6 @@ def render_win_page(ctx: dict):
     else:
         fu_val = int(fu_choice)
 
-    # 放銃者は常時表示、ツモ時はグレーアウト（選択不可）
     is_tsumo = win_type == "ツモ"
     st.caption("放銃者（ツモ時は選択不可）" if is_tsumo else "放銃者")
     loser_primary = [p for p in primary_players if p != player]
@@ -594,7 +595,6 @@ def render_win_page(ctx: dict):
     st.divider()
 
     selected: dict[str, int] = {}
-    # ドラは「ドラ」のみ、1行全体を使って表示
     dora_quick_options = ["0", "1", "2", "3", "4", "5", "6〜"]
     st.caption("ドラ")
     choice_key = "dora_choice_ドラ"
@@ -633,7 +633,6 @@ def render_win_page(ctx: dict):
         else set()
     )
 
-    # 並び順は「門前」と「鳴き」で固定する
     riichi_ordered: list[str] = []
     for r_name in RIICHI_PRIORITY_ORDER:
         r_clean = _normalize_yaku_display_name(r_name, all_yaku_names)
