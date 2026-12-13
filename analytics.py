@@ -19,6 +19,97 @@ def _normalize_yaku_name(raw_name: str) -> str:
     return clean
 
 
+def _calc_streaks_from_ranks(ranks: list[int]) -> dict:
+    current_win_streak = 0
+    current_last_streak = 0
+    max_win_streak = 0
+    max_last_streak = 0
+
+    run_win = 0
+    run_last = 0
+    for rk in ranks:
+        if rk == 1:
+            run_win += 1
+            run_last = 0
+            if run_win > max_win_streak:
+                max_win_streak = run_win
+        elif rk == 4:
+            run_last += 1
+            run_win = 0
+            if run_last > max_last_streak:
+                max_last_streak = run_last
+        else:
+            run_win = 0
+            run_last = 0
+
+    for rk in reversed(ranks):
+        if rk == 1 and current_last_streak == 0:
+            current_win_streak += 1
+        else:
+            break
+
+    for rk in reversed(ranks):
+        if rk == 4 and current_win_streak == 0:
+            current_last_streak += 1
+        else:
+            break
+
+    return {
+        "current_win_streak": current_win_streak,
+        "current_last_streak": current_last_streak,
+        "max_win_streak": max_win_streak,
+        "max_last_streak": max_last_streak,
+    }
+
+
+def _estimate_win_points(
+    han: int | None, fu: int | None, win_type: str = "ツモ"
+) -> int:
+    if han is None or han <= 0:
+        return 0
+    if han >= 13:
+        return 32000
+    if han >= 11:
+        return 24000
+    if han >= 8:
+        return 16000
+    if han >= 6:
+        return 12000
+    if han == 5:
+        return 8000
+
+    fu_val = fu if (fu is not None and fu > 0) else 30
+    base = fu_val * (2 ** (han + 2))
+    if base >= 2000:
+        return 8000
+    rounded_base = ((base + 99) // 100) * 100
+    if win_type == "ロン":
+        return ((rounded_base * 4) + 99) // 100 * 100
+    return ((rounded_base * 4) + 99) // 100 * 100
+
+
+def _format_streak_label(streak_info: dict) -> str:
+    cur_w = streak_info.get("current_win_streak", 0)
+    cur_l = streak_info.get("current_last_streak", 0)
+    max_w = streak_info.get("max_win_streak", 0)
+    max_l = streak_info.get("max_last_streak", 0)
+
+    parts = []
+    if cur_w >= 2:
+        parts.append(f"現在{cur_w}連勝中")
+    elif cur_w == 1:
+        parts.append("直近1着")
+    elif cur_l >= 2:
+        parts.append(f"現在{cur_l}連ラス中")
+    elif cur_l == 1:
+        parts.append("直近4着")
+    else:
+        parts.append("直近2〜3着")
+
+    parts.append(f"最大{max_w}連勝/最大{max_l}連ラス")
+    return "（" + "・".join(parts) + "）" if len(parts) > 1 else parts[0]
+
+
 def parse_players(all_data):
     rows = all_data.get("players", [])
     return [r[0].strip() for r in rows[1:] if r and r[0].strip()]
@@ -416,7 +507,26 @@ def parse_all_player_stats_extended(
     all_data, players, allowed_game_ids=None, include_daily_summary: bool = False
 ):
     rows = all_data.get("game_results", [])
+    game_rows = all_data.get("games", [])
+    session_rows = all_data.get("sessions", [])
     allowed_set = set(allowed_game_ids) if allowed_game_ids is not None else None
+
+    sid_to_date = {}
+    for s in session_rows[1:]:
+        if len(s) >= 2:
+            sid = _safe_int(s[0])
+            if sid is not None and s[1].strip():
+                sid_to_date[sid] = s[1].strip()
+
+    game_order_key: dict[int, tuple[str, int, int, int]] = {}
+    for g in game_rows[1:]:
+        if len(g) >= 3:
+            gid = _safe_int(g[0])
+            sid = _safe_int(g[1])
+            rnd = _safe_int(g[2], 0)
+            if gid is not None and sid is not None:
+                d_str = sid_to_date.get(sid, "")
+                game_order_key[gid] = (d_str, sid, rnd, gid)
 
     game_players = {}
     for r in rows[1:]:
@@ -445,11 +555,18 @@ def parse_all_player_stats_extended(
             "max_score": None,
             "tobi_count": 0,
             "tobashi_count": 0,
+            "_ranks_ordered": [],
         }
         for p in players
     }
 
-    for _, entries in game_players.items():
+    sorted_gids = sorted(
+        game_players.keys(),
+        key=lambda g_id: game_order_key.get(g_id, ("", 0, 0, g_id)),
+    )
+
+    for gid in sorted_gids:
+        entries = game_players[gid]
         tobi_names = [p for p, sc, _, _ in entries if sc < 0]
         top_player = min(entries, key=lambda x: x[2])[0] if entries else None
 
@@ -459,6 +576,7 @@ def parse_all_player_stats_extended(
             st_item = stats_map[p]
             st_item["games"] += 1
             st_item["rank_sum"] += rk
+            st_item["_ranks_ordered"].append(rk)
             if rk == 1:
                 st_item["first_count"] += 1
             elif rk == 2:
@@ -487,6 +605,8 @@ def parse_all_player_stats_extended(
     result = {}
     for p, item in stats_map.items():
         g_cnt = item["games"]
+        streaks = _calc_streaks_from_ranks(item["_ranks_ordered"])
+        tobi_rate = (item["tobi_count"] / g_cnt * 100) if g_cnt > 0 else 0.0
         result[p] = {
             "games": g_cnt,
             "avg_rank": (item["rank_sum"] / g_cnt) if g_cnt > 0 else 0.0,
@@ -500,7 +620,13 @@ def parse_all_player_stats_extended(
                 int(item["max_score"]) if item["max_score"] is not None else 0
             ),
             "tobi_count": item["tobi_count"],
+            "tobi_rate": round(tobi_rate, 1),
             "tobashi_count": item["tobashi_count"],
+            "current_win_streak": streaks["current_win_streak"],
+            "current_last_streak": streaks["current_last_streak"],
+            "max_win_streak": streaks["max_win_streak"],
+            "max_last_streak": streaks["max_last_streak"],
+            "streak_label": _format_streak_label(streaks),
         }
     return result
 
@@ -583,6 +709,9 @@ def parse_win_detail_stats(all_data, player, session_id=None):
     furo_count = 0
     deal_in_count = 0
     deal_in_by_winner = {}
+    max_han = None
+    best_hand_label = ""
+    best_est_pts = 0
 
     for r in event_rows[1:]:
         if len(r) < 2:
@@ -596,6 +725,8 @@ def parse_win_detail_stats(all_data, player, session_id=None):
         win_type = r[3].strip() if len(r) >= 4 and r[3].strip() else "ツモ"
         loser = r[4].strip() if len(r) >= 5 and r[4].strip() else ""
         hand_type = r[6].strip() if len(r) >= 7 and r[6].strip() else "門前"
+        fu_val = _safe_int(r[7]) if len(r) >= 8 else None
+        han_val = _safe_int(r[8]) if len(r) >= 9 else None
 
         if winner == player:
             if win_type == "ロン":
@@ -607,6 +738,19 @@ def parse_win_detail_stats(all_data, player, session_id=None):
                 furo_count += 1
             else:
                 menzen_count += 1
+
+            if han_val is not None and han_val > 0:
+                if max_han is None or han_val > max_han:
+                    max_han = han_val
+                est_pts = _estimate_win_points(han_val, fu_val, win_type)
+                if est_pts > best_est_pts:
+                    best_est_pts = est_pts
+                    fu_txt = f"{fu_val}符" if fu_val else ""
+                    best_hand_label = (
+                        f"{han_val}翻{fu_txt}({est_pts:,}点相当)"
+                        if fu_txt
+                        else f"{han_val}翻({est_pts:,}点相当)"
+                    )
 
         if win_type == "ロン" and loser == player:
             deal_in_count += 1
@@ -628,6 +772,9 @@ def parse_win_detail_stats(all_data, player, session_id=None):
         "deal_in_by_winner": sorted(
             deal_in_by_winner.items(), key=lambda x: x[1], reverse=True
         ),
+        "max_han": max_han,
+        "best_est_pts": best_est_pts,
+        "best_hand_label": best_hand_label or "—",
     }
 
 
@@ -795,6 +942,11 @@ def build_style_win_summary(
                     if g_cnt > 0
                     else 0.0
                 ),
+                "飛び率%": st_item["tobi_rate"],
+                "飛び賞回数": st_item["tobashi_count"],
+                "最高素点": st_item["max_score"],
+                "最高打点": wd["best_hand_label"],
+                "連勝・連ラス流れ": st_item["streak_label"],
                 "和了数": total_wins,
                 "ツモ率%": round(wd["tsumo_rate"], 1),
                 "鳴き率%": round(wd["furo_rate"], 1),
@@ -852,8 +1004,21 @@ def build_pregame_preview_payload(
                         )
         h2h_pairs.sort(key=lambda x: x["ポイント差"], reverse=True)
 
+    highlights_summary = [
+        {
+            "プレイヤー": row["プレイヤー"],
+            "連勝・連ラス流れ": row["連勝・連ラス流れ"],
+            "最高打点": row["最高打点"],
+            "最高素点": row["最高素点"],
+            "飛び率%": row["飛び率%"],
+            "飛び賞回数": row["飛び賞回数"],
+        }
+        for row in style_rows
+    ]
+
     extra_context = {
         "参加メンバー": target_players,
         "対戦相性（上位）": h2h_pairs[:6],
+        "流れ・打点・飛び指標": highlights_summary,
     }
     return style_rows, extra_context
