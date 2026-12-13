@@ -1013,7 +1013,6 @@ def reset_win_form_state(default_player: str | None = None):
     st.session_state["win_player_seg"] = None
 
 
-# ウィジェット生成前に「本日の対局終了」リセットを処理する
 if st.session_state.pop("end_day_reset_requested", False):
     prefixes_to_clear = (
         "table_players_",
@@ -1069,6 +1068,8 @@ if st.session_state.pop("end_day_reset_requested", False):
         st.session_state.pop(ek, None)
 
     st.session_state["end_day_game_reset_flag"] = True
+    st.session_state["hanchou_session_select"] = None
+    st.session_state["hanchou_session_cleared_by_end_day"] = True
     st.session_state["session_manager_select"] = None
     st.session_state["session_manager_cleared_by_end_day"] = True
     for sid_item, _ in parse_sessions(

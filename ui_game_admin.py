@@ -469,7 +469,6 @@ def render_game_page(ctx: dict):
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
 
-    # 本日の対局終了フラグが残っている場合、半荘登録の全設定・状態を初期化
     if st.session_state.pop("end_day_game_reset_flag", False):
         game_prefixes = (
             "table_players_",
@@ -490,6 +489,8 @@ def render_game_page(ctx: dict):
             if any(k.startswith(pfx) for pfx in game_prefixes):
                 st.session_state.pop(k, None)
         st.session_state.pop("confirm_delete_game", None)
+        st.session_state["hanchou_session_select"] = None
+        st.session_state["hanchou_session_cleared_by_end_day"] = True
 
     st.markdown(
         """
@@ -531,18 +532,40 @@ def render_game_page(ctx: dict):
 
     session_options = {f"{d} (ID:{sid})": sid for sid, d in sessions}
     labels = list(session_options.keys())
-    default_idx = (
-        labels.index(default_session_label)
-        if default_session_label in labels
-        else 0
-    )
+
+    if st.session_state.pop("hanchou_session_cleared_by_end_day", False):
+        st.session_state["hanchou_session_select"] = None
+        select_idx = None
+    elif "hanchou_session_select" in st.session_state:
+        cur_val = st.session_state["hanchou_session_select"]
+        if cur_val is None:
+            select_idx = None
+        elif cur_val in labels:
+            select_idx = labels.index(cur_val)
+        else:
+            st.session_state["hanchou_session_select"] = None
+            select_idx = None
+    else:
+        select_idx = (
+            labels.index(default_session_label)
+            if default_session_label in labels
+            else 0
+        )
 
     selected_label = st.selectbox(
         "対局日",
         labels,
-        index=default_idx,
+        index=select_idx,
+        placeholder="対局日を選択してください（未選択）",
         key="hanchou_session_select",
     )
+
+    if not selected_label:
+        st.caption(
+            "現在、対局日は未選択状態です。上の欄から対局日を選択してください。"
+        )
+        st.stop()
+
     session_id = session_options[selected_label]
 
     session_members = parse_session_players(all_data, session_id)
@@ -914,7 +937,7 @@ def render_game_page(ctx: dict):
         st.session_state["end_day_reset_requested"] = True
         set_flash(
             "info",
-            "本日の対局を終了し、各種設定をリセットしました",
+            "本日の対局を終了し、各種設定と対局日選択をリセットしました",
         )
         st.rerun()
 
