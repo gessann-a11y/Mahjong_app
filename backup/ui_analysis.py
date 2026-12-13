@@ -1,5 +1,6 @@
 import io
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -255,7 +256,34 @@ def render_analysis_page(ctx: dict):
             allowed_game_ids=allowed_gids,
         )
         if not trend_df.empty and len(trend_df) > 1:
-            st.line_chart(trend_df)
+            x_order = [str(idx) for idx in trend_df.index]
+            plot_source = trend_df.copy()
+            plot_source.index = pd.Index(x_order, name="半荘")
+            melted = (
+                plot_source.reset_index()
+                .melt(id_vars="半荘", var_name="プレイヤー", value_name="累計pt")
+            )
+            melted["半荘"] = melted["半荘"].astype(str)
+            melted["プレイヤー"] = melted["プレイヤー"].astype(str)
+
+            chart = (
+                alt.Chart(melted)
+                .mark_line(point=True)
+                .encode(
+                    x=alt.X(
+                        "半荘:N",
+                        sort=x_order,
+                        title="半荘",
+                        axis=alt.Axis(labelAngle=-45),
+                    ),
+                    y=alt.Y("累計pt:Q", title="累計pt"),
+                    color=alt.Color("プレイヤー:N", title="プレイヤー"),
+                    tooltip=["半荘:N", "プレイヤー:N", "累計pt:Q"],
+                )
+                .properties(height=320)
+                .interactive()
+            )
+            st.altair_chart(chart, use_container_width=True)
         else:
             st.caption("推移を表示するための半荘データがまだありません。")
 

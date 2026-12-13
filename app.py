@@ -11,6 +11,7 @@ import streamlit.components.v1 as components
 
 from ai_analyzer import analyze_play_style_with_ai
 from analytics import (
+    build_pregame_preview_payload,
     build_style_win_summary,
     get_filtered_game_ids,
     parse_all_player_stats_extended,
@@ -240,7 +241,6 @@ def get_today_jst_str() -> str:
 def pick_default_session_label(
     sessions: list[tuple[int, str]], today_str: str
 ) -> str:
-    # ID:1 などに勝手に固定されないよう、既定は未選択ラベルにする
     return UNSELECTED_SESSION_LABEL
 
 
@@ -1393,6 +1393,7 @@ ctx = {
     "compute_form_streaks_and_mvp": compute_form_streaks_and_mvp,
     "extract_high_score_wins": extract_high_score_wins,
     "build_session_review_payload": build_session_review_payload,
+    "build_pregame_preview_payload": build_pregame_preview_payload,
     "get_next_table_name": get_next_table_name,
     "get_session_table_assignments": get_session_table_assignments,
     "set_session_table_assignments": set_session_table_assignments,

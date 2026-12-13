@@ -81,6 +81,7 @@ PINNED_LAYOUT_YAKU = (
     | set(HAN3_PLUS_PRIORITY_ORDER)
 )
 UNSELECTED_TABLE_LABEL = "— 卓を選択してください —"
+UNLINKED_SESSION_LABEL = "対局に紐付けずに記録"
 
 
 def _extract_row_han(row: pd.Series, hand_type: str) -> int | None:
@@ -423,7 +424,7 @@ def render_win_page(ctx: dict):
     session_id = None
     session_players = []
     if sessions:
-        session_options = {"記録しない（通算扱い）": None} | {
+        session_options = {UNLINKED_SESSION_LABEL: None} | {
             f"{d} (ID:{sid})": sid for sid, d in sessions
         }
         labels = list(session_options.keys())
@@ -435,7 +436,7 @@ def render_win_page(ctx: dict):
             )
             st.session_state["win_session_select"] = labels[default_idx]
         elif st.session_state["win_session_select"] not in labels:
-            st.session_state["win_session_select"] = "記録しない（通算扱い）"
+            st.session_state["win_session_select"] = UNLINKED_SESSION_LABEL
 
         selected_ses_label = st.selectbox(
             "対局日",
@@ -446,6 +447,10 @@ def render_win_page(ctx: dict):
         session_id = session_options[selected_ses_label]
         if session_id is not None:
             session_players = parse_session_players(all_data, session_id)
+        else:
+            st.caption(
+                "対局日なしで保存され、個人の通算和了・役データとして記録されます。"
+            )
 
     table_assignments = (
         get_table_assignments_fn(all_data, session_id)
@@ -504,18 +509,11 @@ def render_win_page(ctx: dict):
         st.session_state["win_last_candidate_sig"] = candidate_sig
         if st.session_state.get("win_player_seg") not in primary_players:
             st.session_state["win_player_seg"] = None
-        if "win_player_other_select" not in st.session_state:
-            st.session_state["win_player_other_select"] = (
-                "— 並んでいる人から選ぶ —"
-            )
 
     if "win_player_seg" not in st.session_state:
         st.session_state["win_player_seg"] = None
 
-    other_players_pool = [
-        p for p in all_players if p not in primary_players
-    ]
-
+    st.caption("和了者")
     picked_primary = st.segmented_control(
         "和了者",
         primary_players,
@@ -523,22 +521,7 @@ def render_win_page(ctx: dict):
         label_visibility="collapsed",
         key="win_player_seg",
     )
-
-    exception_candidates = (
-        other_players_pool
-        if other_players_pool
-        else [p for p in all_players if p != picked_primary]
-    )
     player: str | None = picked_primary
-    if exception_candidates:
-        other_choice = st.selectbox(
-            "その他の人（例外）",
-            ["— 並んでいる人から選ぶ —"] + exception_candidates,
-            label_visibility="collapsed",
-            key="win_player_other_select",
-        )
-        if other_choice != "— 並んでいる人から選ぶ —":
-            player = other_choice
 
     if not player:
         st.caption("▲ 和了者を選択してください（未選択）")
@@ -573,6 +556,25 @@ def render_win_page(ctx: dict):
                 t_name in k for t_name in TSUMO_YAKU_NAMES
             ):
                 st.session_state[k] = False
+
+    is_tsumo = win_type == "ツモ"
+    st.caption("放銃者（ツモ時は選択不可）" if is_tsumo else "放銃者")
+    loser_primary = [p for p in primary_players if p != player]
+    loser: str | None = None
+
+    if loser_primary:
+        if st.session_state.get("win_loser_seg") not in loser_primary:
+            st.session_state["win_loser_seg"] = loser_primary[0]
+        picked_loser = st.segmented_control(
+            "放銃者",
+            loser_primary,
+            default=loser_primary[0],
+            disabled=is_tsumo,
+            label_visibility="collapsed",
+            key="win_loser_seg",
+        )
+        if not is_tsumo:
+            loser = picked_loser or loser_primary[0]
 
     has_chitoitsu = bool(
         st.session_state.get("quick_chk_七対子")
@@ -672,50 +674,6 @@ def render_win_page(ctx: dict):
         )
     else:
         fu_val = int(fu_choice)
-
-    is_tsumo = win_type == "ツモ"
-    st.caption("放銃者（ツモ時は選択不可）" if is_tsumo else "放銃者")
-    loser_primary = [p for p in primary_players if p != player]
-    loser_extra = [
-        p
-        for p in all_players
-        if p != player and p not in loser_primary
-    ]
-    loser: str | None = None
-
-    if loser_primary:
-        if st.session_state.get("win_loser_seg") not in loser_primary:
-            st.session_state["win_loser_seg"] = loser_primary[0]
-        picked_loser = st.segmented_control(
-            "放銃者",
-            loser_primary,
-            default=loser_primary[0],
-            disabled=is_tsumo,
-            label_visibility="collapsed",
-            key="win_loser_seg",
-        )
-        if not is_tsumo:
-            loser = picked_loser or loser_primary[0]
-    if loser_extra:
-        other_loser = st.selectbox(
-            "放銃者：その他の人（例外）",
-            ["— 並んでいる人から選ぶ —"] + loser_extra,
-            disabled=is_tsumo,
-            label_visibility="collapsed",
-            key="win_loser_other_select",
-        )
-        if not is_tsumo and other_loser != "— 並んでいる人から選ぶ —":
-            loser = other_loser
-    elif loser_extra:
-        other_loser = st.selectbox(
-            "放銃者",
-            ["— 並んでいる人から選ぶ —"] + loser_extra,
-            disabled=is_tsumo,
-            label_visibility="collapsed",
-            key="win_loser_fallback_select",
-        )
-        if not is_tsumo and other_loser != "— 並んでいる人から選ぶ —":
-            loser = other_loser
 
     st.divider()
 

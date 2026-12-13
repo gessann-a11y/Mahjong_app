@@ -711,7 +711,6 @@ def parse_cumulative_pt_trend(
             if sid_filter is not None and sid != sid_filter:
                 continue
             d_str = session_dates.get(sid, "")
-            # (d_str, sid, rnd, gid) の昇順で 1R -> 8R の流れを保証する
             ordered_games.append((d_str, sid, rnd, gid, f"#{gid} ({d_str} {rnd}R)"))
 
     ordered_games.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
@@ -727,7 +726,6 @@ def parse_cumulative_pt_trend(
             if gid is not None and pt is not None and p:
                 pt_by_game.setdefault(gid, {})[p] = pt
 
-    # 対象半荘に1度も登場していないプレイヤーは除外して見やすくする
     active_players = [
         p
         for p in players
@@ -807,3 +805,55 @@ def build_style_win_summary(
         )
 
     return summary_rows
+
+
+def build_pregame_preview_payload(
+    all_data,
+    players,
+    selected_players,
+    allowed_game_ids=None,
+    include_daily_summary: bool = True,
+) -> tuple[list[dict], dict]:
+    target_players = [p for p in (selected_players or []) if p in players]
+    if not target_players:
+        target_players = list(players)
+
+    style_rows = build_style_win_summary(
+        all_data,
+        target_players,
+        allowed_game_ids=allowed_game_ids,
+        include_daily_summary=include_daily_summary,
+    )
+
+    h2h_pairs: list[dict] = []
+    diff_df, cnt_df = parse_head_to_head(
+        all_data, target_players, allowed_game_ids=allowed_game_ids
+    )
+    if not diff_df.empty and not cnt_df.empty:
+        for i, a in enumerate(target_players):
+            for b in target_players[i + 1 :]:
+                if a in diff_df.index and b in diff_df.columns:
+                    diff_val = int(diff_df.loc[a, b])
+                    match_cnt = (
+                        int(cnt_df.loc[a, b])
+                        if (a in cnt_df.index and b in cnt_df.columns)
+                        else 0
+                    )
+                    if match_cnt > 0:
+                        leader = a if diff_val >= 0 else b
+                        h2h_pairs.append(
+                            {
+                                "組み合わせ": f"{a} vs {b}",
+                                "同卓半荘数": match_cnt,
+                                "ポイント差": abs(diff_val),
+                                "リード側": leader,
+                                "詳細": f"{a}から見て{diff_val:+d}pt",
+                            }
+                        )
+        h2h_pairs.sort(key=lambda x: x["ポイント差"], reverse=True)
+
+    extra_context = {
+        "参加メンバー": target_players,
+        "対戦相性（上位）": h2h_pairs[:6],
+    }
+    return style_rows, extra_context

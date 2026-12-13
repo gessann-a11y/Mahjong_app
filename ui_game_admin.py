@@ -1,8 +1,9 @@
 import inspect
+import random
 import re
+
 import pandas as pd
 import streamlit as st
-import random
 
 UNSELECTED_SESSION_LABEL = "— 対局日を選択してください —"
 UNSELECTED_TABLE_LABEL = "— 卓を選択してください —"
@@ -88,6 +89,92 @@ def _invoke_player_ai_analyzer(
     if last_err is not None:
         raise last_err
     return _format_ai_comment_text(analyze_fn(summary_rows))
+
+
+def render_pregame_highlight_section(
+    ctx: dict,
+    selected_players: list[str],
+    scope_label: str = "今日の対局",
+    section_key: str = "default",
+):
+    valid_players = [
+        str(p).strip() for p in (selected_players or []) if str(p).strip()
+    ]
+    if len(valid_players) < 2:
+        return
+
+    all_data = ctx["all_data"]
+    parse_players_fn = ctx.get("parse_players")
+    players = (
+        [str(p).strip() for p in parse_players_fn(all_data) if str(p).strip()]
+        if callable(parse_players_fn)
+        else list(valid_players)
+    )
+    analyze_fn = ctx.get("analyze_play_style_with_ai")
+    build_preview_fn = ctx.get("build_pregame_preview_payload")
+    build_style_fn = ctx.get("build_style_win_summary")
+
+    if not callable(analyze_fn):
+        return
+
+    st.divider()
+    st.subheader("✨ 今日の勝負の見どころ・ポイント")
+    st.caption(
+        f"メンバー（{'・'.join(valid_players)}）の過去戦績・打ち方傾向・相性をもとに見どころをまとめます。"
+    )
+
+    member_sig = _safe_key("_".join(valid_players))
+    cache_key = f"pregame_preview_{_safe_key(section_key)}_{member_sig}"
+
+    if st.button(
+        "🔮 今日の見どころをAI分析",
+        type="primary",
+        width="stretch",
+        key=f"btn_pregame_preview_{_safe_key(section_key)}_{member_sig}",
+    ):
+        if callable(build_preview_fn):
+            preview_rows, preview_extra = build_preview_fn(
+                all_data,
+                players,
+                valid_players,
+                include_daily_summary=True,
+            )
+        elif callable(build_style_fn):
+            preview_rows = [
+                r
+                for r in build_style_fn(
+                    all_data, players, include_daily_summary=True
+                )
+                if r.get("プレイヤー") in set(valid_players)
+            ]
+            preview_extra = {"参加メンバー": valid_players}
+        else:
+            preview_rows = [{"プレイヤー": p} for p in valid_players]
+            preview_extra = {"参加メンバー": valid_players}
+
+        gemini_key = st.secrets.get("GEMINI_API_KEY", "")
+        with st.spinner("今日の勝負の見どころを分析中..."):
+            raw_res = analyze_fn(
+                preview_rows,
+                scope_label=f"{scope_label}（{'・'.join(valid_players)}）",
+                api_key=gemini_key,
+                mode="pregame_preview",
+                extra_context=preview_extra,
+            )
+            if isinstance(raw_res, tuple):
+                md_text = _format_ai_comment_text(raw_res[0])
+                used_ai = bool(raw_res[1]) if len(raw_res) > 1 else True
+            else:
+                md_text = _format_ai_comment_text(raw_res)
+                used_ai = True
+            st.session_state[cache_key] = (md_text, used_ai)
+
+    if cache_key in st.session_state:
+        saved_md, saved_used_ai = st.session_state[cache_key]
+        if saved_used_ai:
+            st.success("今日の見どころ分析が完了しました")
+        with st.container(border=True):
+            st.markdown(saved_md)
 
 
 def render_latest_data_sync_bar(ctx: dict, key_suffix: str):
@@ -853,6 +940,14 @@ def render_session_page(ctx: dict):
                         get_next_table_name_fn=get_next_table_name_fn,
                     )
 
+                if len(members) >= 2:
+                    render_pregame_highlight_section(
+                        ctx=ctx,
+                        selected_players=members,
+                        scope_label=selected_label,
+                        section_key=f"session_{session_id}",
+                    )
+
                 if st.button(
                     "参加者を保存", type="primary", width="stretch"
                 ):
@@ -1113,6 +1208,18 @@ def render_game_page(ctx: dict):
             max_selections=4,
             key=f"pick_four_{scope_tag}",
         )
+        if len(chosen_four) >= 2:
+            preview_scope = (
+                f"{selected_label} {active_table_name}"
+                if active_table_name
+                else selected_label
+            )
+            render_pregame_highlight_section(
+                ctx=ctx,
+                selected_players=chosen_four,
+                scope_label=preview_scope,
+                section_key=f"game_pick_{scope_tag}",
+            )
         if len(chosen_four) == 4:
             if st.button(
                 "この4人で開始する", type="primary", width="stretch"
@@ -1125,6 +1232,17 @@ def render_game_page(ctx: dict):
         st.stop()
 
     players = st.session_state[table_key]
+    preview_scope = (
+        f"{selected_label} {active_table_name}"
+        if active_table_name
+        else selected_label
+    )
+    render_pregame_highlight_section(
+        ctx=ctx,
+        selected_players=players,
+        scope_label=preview_scope,
+        section_key=f"game_active_{scope_tag}",
+    )
 
     should_reset_scores = st.session_state.pop(reset_scores_flag_key, False)
     if should_reset_scores or st.session_state.get(last_applied_key) != tuple(
