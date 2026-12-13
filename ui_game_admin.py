@@ -1209,8 +1209,10 @@ def render_game_page(ctx: dict):
 
     computed_results: list[dict] = []
     final_results: list[dict] = []
+    preview_rows: list[dict] = []
+    is_valid_100k = sum(scores.values()) == 100000
 
-    if sum(scores.values()) == 100000:
+    if is_valid_100k:
         computed_results = calc_points(
             scores,
             rank_order,
@@ -1259,19 +1261,33 @@ def render_game_page(ctx: dict):
         else:
             final_results = computed_results
 
-        with st.expander("計算プレビュー（順位・pt）", expanded=False):
-            prev_df = pd.DataFrame(
-                [
-                    {
-                        "順位": r["rank"],
-                        "プレイヤー": r["player"],
-                        "素点": f"{r['score']:,}",
-                        "pt": f"{int(r['point']):+d}",
-                    }
-                    for r in final_results
-                ]
+        preview_rows = [
+            {
+                "順位": r["rank"],
+                "プレイヤー": r["player"],
+                "素点": f"{r['score']:,}",
+                "pt": f"{int(r['point']):+d}",
+            }
+            for r in final_results
+        ]
+    else:
+        for idx, p_name in enumerate(rank_order, start=1):
+            sc_val = int(scores[p_name])
+            preview_rows.append(
+                {
+                    "順位": idx,
+                    "プレイヤー": p_name,
+                    "素点": f"{sc_val:,}",
+                    "pt": "—",
+                }
             )
-            st.dataframe(prev_df, hide_index=True, width="stretch")
+
+    st.markdown("**計算プレビュー（順位・pt）**")
+    if not is_valid_100k:
+        st.caption(
+            f"現在の入力値（合計 {total_100} / 1000）を反映中。合計1000になるとptを計算します。"
+        )
+    st.dataframe(pd.DataFrame(preview_rows), hide_index=True, width="stretch")
 
     if st.button(
         "半荘を保存",
