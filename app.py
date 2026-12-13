@@ -901,7 +901,7 @@ def compute_form_streaks_and_mvp(
 
         rows_out.append(
             {
-                "プレイヤー": p,
+                "雀士": p,
                 f"直近{recent_n}戦pt": round(recent_pt),
                 f"直近{recent_n}戦平均着順": (
                     round(recent_avg_rank, 2) if recent_slice else 0.0
@@ -1010,7 +1010,7 @@ def extract_high_score_wins(
                     {
                         "日付": session_date_map.get(sid, "通算"),
                         "区分": grade,
-                        "プレイヤー": player,
+                        "雀士": player,
                         "翻数": f"{han_int}翻"
                         + (f" / {fu_int}符" if fu_int else ""),
                         "和了方法": f"{hand_type}・{method_disp}",
@@ -1041,7 +1041,7 @@ def build_session_review_payload(
 
     per_p: dict[str, dict] = {
         p: {
-            "プレイヤー": p,
+            "雀士": p,
             "半荘数": 0,
             "累計pt": 0.0,
             "1着数": 0,

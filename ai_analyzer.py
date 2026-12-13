@@ -45,7 +45,7 @@ def _build_rule_based_fallback(
 
     if mode == "session_review":
         for row in summary_rows:
-            player = str(row.get("プレイヤー", "不明") or "不明")
+            player = str(row.get("雀士", "不明") or "不明")
             games = int(_safe_num(row.get("半荘数", 0), 0.0))
             total_pt = row.get("累計pt", 0)
             avg_rank = _safe_num(row.get("平均順位", 0.0), 0.0)
@@ -62,7 +62,7 @@ def _build_rule_based_fallback(
         return "\n\n".join(lines)
 
     for row in summary_rows:
-        player = str(row.get("プレイヤー", "不明") or "不明")
+        player = str(row.get("雀士", "不明") or "不明")
         games = int(_safe_num(row.get("半荘数", 0), 0.0))
         wins = int(_safe_num(row.get("和了数", 0), 0.0))
         total_pt = row.get("累計pt", 0)
@@ -118,7 +118,7 @@ def _build_prompt(
     if mode == "session_review":
         payload = {
             "対象対局日": scope_label,
-            "プレイヤー別成績": summary_rows,
+            "雀士別成績": summary_rows,
             "対局日詳細": extra_context or {},
         }
         return f"""あなたは麻雀の対局振り返り・感想戦アシスタントです。
@@ -129,7 +129,7 @@ def _build_prompt(
 
 感想戦やグループ共有で盛り上がるように、日本語でわかりやすく振り返りレポートを作成してください。
 1. **今日のハイライト・勝因まとめ**（誰がどう活躍したか、トップや高打点・飛び/飛ばしなどの見どころ）
-2. **プレイヤー別の今日の動き**（成績・順位・ツモ/ロン・鳴き/放銃などから見えたポイント）
+2. **雀士別の今日の動き**（成績・順位・ツモ/ロン・鳴き/放銃などから見えたポイント）
 3. **次回に向けた一言アドバイス**（2〜3点、明るく前向きに）
 
 ※ データが少ない項目は無理に断定せず事実ベースでまとめてください。
@@ -161,17 +161,17 @@ def _build_prompt(
         "補足データ": extra_context or {},
     }
     return f"""あなたは麻雀の戦績・データ分析アシスタントです。
-以下は「{scope_label}」における各プレイヤーの成績および打ち方指標の集計データです。
+以下は「{scope_label}」における各雀士の成績および打ち方指標の集計データです。
 
 集計データ(JSON):
 {json.dumps(payload, ensure_ascii=False, indent=2, default=str)}
 
 以下の観点で、日本語でわかりやすく分析コメントを作成してください。
 1. **打ち方と勝率・収支の全体傾向**（門前/鳴き・ツモ/ロン・ドラ平均と、1着率・平均順位・累計ptの関係）
-2. **プレイヤー別の特徴と強み・課題**（データが登録されているプレイヤーを中心に、具体的な数値を交えてコメント）
+2. **雀士別の特徴と強み・課題**（データが登録されている雀士を中心に、具体的な数値を交えてコメント）
 3. **今後の対局に向けた注目ポイント**（2〜3点）
 
-※ 和了数が0または半荘数が少ないプレイヤーについては、無理に断定せず「データ蓄積中」と補足してください。
+※ 和了数が0または半荘数が少ない雀士については、無理に断定せず「データ蓄積中」と補足してください。
 """
 
 

@@ -145,11 +145,11 @@ def render_pregame_highlight_section(
                 for r in build_style_fn(
                     all_data, players, include_daily_summary=True
                 )
-                if r.get("プレイヤー") in set(valid_players)
+                if r.get("雀士") in set(valid_players)
             ]
             preview_extra = {"参加メンバー": valid_players}
         else:
-            preview_rows = [{"プレイヤー": p} for p in valid_players]
+            preview_rows = [{"雀士": p} for p in valid_players]
             preview_extra = {"参加メンバー": valid_players}
 
         gemini_key = st.secrets.get("GEMINI_API_KEY", "")
@@ -373,7 +373,7 @@ def _render_player_ai_analysis(
         ]
         summary_rows = [
             {
-                "プレイヤー": target_player,
+                "雀士": target_player,
                 "累計pt": base_metrics.get("total_pt", 0.0),
                 "半荘数": base_metrics.get("games", 0),
                 "平均順位": base_metrics.get("avg_rank"),
@@ -397,7 +397,7 @@ def _render_player_ai_analysis(
             }
         ]
         extra_context = {
-            "対象プレイヤー": target_player,
+            "対象雀士": target_player,
             "個人成績サマリー": summary_rows[0],
             "役別回数上位": yaku_top,
             "詳細指標": base_metrics.get("extra_items", {}),
@@ -454,8 +454,8 @@ def _render_player_personal_stats(ctx: dict, target_player: str):
     player_row = None
     if isinstance(ext_stats, pd.DataFrame) and not ext_stats.empty:
         name_col = (
-            "プレイヤー"
-            if "プレイヤー" in ext_stats.columns
+            "雀士"
+            if "雀士" in ext_stats.columns
             else ("player" if "player" in ext_stats.columns else None)
         )
         if name_col:
@@ -533,7 +533,7 @@ def _render_player_personal_stats(ctx: dict, target_player: str):
             for k, v in player_row.items()
             if k
             not in {
-                "プレイヤー",
+                "雀士",
                 "player",
                 "累計pt",
                 "total_pt",
@@ -609,14 +609,14 @@ def render_player_page(ctx: dict):
     st.header("雀士登録")
 
     with st.form("add_player_form", clear_on_submit=True):
-        player_name = st.text_input("プレイヤー名", placeholder="例：田中")
+        player_name = st.text_input("雀士名", placeholder="例：田中")
         submitted = st.form_submit_button(
             "追加", type="primary", width="stretch"
         )
         if submitted:
             name_clean = player_name.strip()
             if not name_clean:
-                st.error("プレイヤー名を入力してください")
+                st.error("雀士名を入力してください")
             else:
                 add_player(name_clean, book_target=active_book)
                 try:
@@ -641,7 +641,7 @@ def render_player_page(ctx: dict):
             st.session_state["player_manage_selector"] = None
 
         picked_player = st.segmented_control(
-            "プレイヤーを選択",
+            "雀士を選択",
             players,
             selection_mode="single",
             default=None,
@@ -653,9 +653,9 @@ def render_player_page(ctx: dict):
         if picked_player:
             _render_player_personal_stats(ctx, picked_player)
         else:
-            st.caption("プレイヤーをタップすると個人成績一覧が表示されます。")
+            st.caption("雀士をタップすると個人成績一覧が表示されます。")
     else:
-        st.caption("まだプレイヤーが登録されていません。")
+        st.caption("まだ雀士が登録されていません。")
 
 
 def _render_multi_table_editor(
@@ -908,7 +908,7 @@ def render_session_page(ctx: dict):
                 ]
 
             if not players:
-                st.warning("先に「雀士登録」からプレイヤーを登録してください")
+                st.warning("先に「雀士登録」から雀士を登録してください")
             else:
                 members = st.multiselect(
                     "その日の参加者（4人 / 8人 / 12人など全員選択可）",
@@ -1362,7 +1362,7 @@ def render_game_page(ctx: dict):
         candidates_attacker = [p for p in players if p not in tobi_players]
         if candidates_attacker:
             attacker = st.selectbox(
-                "飛ばしたプレイヤー",
+                "飛ばした雀士",
                 candidates_attacker,
                 key=f"tobi_attacker_{scope_tag}",
             )
@@ -1425,7 +1425,7 @@ def render_game_page(ctx: dict):
         )
 
         if manual_pt_mode:
-            st.caption("各プレイヤーのptを直接入力できます")
+            st.caption("各雀士のptを直接入力できます")
             m_row_1 = st.columns(2, gap="small")
             with m_row_1[0]:
                 st.markdown('<span class="force-2x2-row"></span>', unsafe_allow_html=True)
@@ -1469,7 +1469,7 @@ def render_game_page(ctx: dict):
         preview_rows = [
             {
                 "順位": r["rank"],
-                "プレイヤー": r["player"],
+                "雀士": r["player"],
                 "素点": f"{r['score']:,}",
                 "pt": f"{int(r['point']):+d}",
             }
@@ -1481,7 +1481,7 @@ def render_game_page(ctx: dict):
             preview_rows.append(
                 {
                     "順位": idx,
-                    "プレイヤー": p_name,
+                    "雀士": p_name,
                     "素点": f"{sc_val:,}",
                     "pt": "—",
                 }
@@ -1651,7 +1651,7 @@ def render_game_page(ctx: dict):
 
         rows = parse_session_results(all_data, session_id)
         if rows:
-            df = pd.DataFrame(rows, columns=["回戦", "プレイヤー", "pt"])
+            df = pd.DataFrame(rows, columns=["回戦", "雀士", "pt"])
             if active_table_name and g_table_map:
                 df = df[df["回戦"].astype(str).isin(allowed_r_nos)].copy()
             if game_order_map:
@@ -1661,7 +1661,7 @@ def render_game_page(ctx: dict):
             if not df.empty:
                 order_labels = list(dict.fromkeys(game_order_map.values()))
                 table = df.pivot(
-                    index="回戦", columns="プレイヤー", values="pt"
+                    index="回戦", columns="雀士", values="pt"
                 ).fillna(0)
                 table = table.astype(int)
                 existing_idx = [lbl for lbl in order_labels if lbl in table.index]

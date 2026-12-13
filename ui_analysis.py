@@ -39,7 +39,7 @@ def render_analysis_page(ctx: dict):
 
     players = parse_players(all_data)
     if not players:
-        st.warning("プレイヤーが登録されていません。")
+        st.warning("雀士が登録されていません。")
         st.stop()
 
     main_tab_results, main_tab_yaku, main_tab_manage = st.tabs(
@@ -101,7 +101,7 @@ def render_analysis_page(ctx: dict):
         st.divider()
         st.subheader("対戦日別ポイント表")
         st.caption(
-            "縦：対戦日 ／ 横：プレイヤー。対戦日の行をクリックすると、その日の半荘詳細が表示されます。"
+            "縦：対戦日 ／ 横：雀士。対戦日の行をクリックすると、その日の半荘詳細が表示されます。"
         )
 
         all_date_strs = [
@@ -203,7 +203,7 @@ def render_analysis_page(ctx: dict):
             st.caption("指定条件に一致する対戦結果データがまだありません。")
 
         st.divider()
-        st.subheader("全プレイヤー成績比較（順位分布・飛び・最高記録）")
+        st.subheader("全雀士成績比較（順位分布・飛び・最高記録）")
         all_ext_stats = parse_all_player_stats_extended(
             all_data,
             players,
@@ -216,7 +216,7 @@ def render_analysis_page(ctx: dict):
             g_cnt = st_ext["games"]
             comp_rows.append(
                 {
-                    "プレイヤー": p,
+                    "雀士": p,
                     "半荘": g_cnt,
                     "累計pt": round(st_ext["total_pt"]),
                     "平均順位": (
@@ -246,7 +246,7 @@ def render_analysis_page(ctx: dict):
 
         if not comp_df.empty:
             st.subheader("累計ポイント棒グラフ")
-            st.bar_chart(comp_df.set_index("プレイヤー")[["累計pt"]])
+            st.bar_chart(comp_df.set_index("雀士")[["累計pt"]])
 
         st.subheader("半荘ごとの累計ポイント推移")
         trend_df = parse_cumulative_pt_trend(
@@ -261,10 +261,10 @@ def render_analysis_page(ctx: dict):
             plot_source.index = pd.Index(x_order, name="半荘")
             melted = (
                 plot_source.reset_index()
-                .melt(id_vars="半荘", var_name="プレイヤー", value_name="累計pt")
+                .melt(id_vars="半荘", var_name="雀士", value_name="累計pt")
             )
             melted["半荘"] = melted["半荘"].astype(str)
-            melted["プレイヤー"] = melted["プレイヤー"].astype(str)
+            melted["雀士"] = melted["雀士"].astype(str)
 
             chart = (
                 alt.Chart(melted)
@@ -277,8 +277,8 @@ def render_analysis_page(ctx: dict):
                         axis=alt.Axis(labelAngle=-45),
                     ),
                     y=alt.Y("累計pt:Q", title="累計pt"),
-                    color=alt.Color("プレイヤー:N", title="プレイヤー"),
-                    tooltip=["半荘:N", "プレイヤー:N", "累計pt:Q"],
+                    color=alt.Color("雀士:N", title="雀士"),
+                    tooltip=["半荘:N", "雀士:N", "累計pt:Q"],
                 )
                 .properties(height=320)
                 .interactive()
@@ -290,7 +290,7 @@ def render_analysis_page(ctx: dict):
         st.divider()
         st.subheader("対戦相性（同じ半荘でのポイント差：行 − 列）")
         st.caption(
-            "プラスなら行のプレイヤーが列のプレイヤーより多くのptを獲得しています。"
+            "プラスなら行の雀士が列の雀士より多くのptを獲得しています。"
         )
         diff_df, cnt_df = parse_head_to_head(
             all_data, players, allowed_game_ids=allowed_gids
@@ -430,7 +430,7 @@ def render_analysis_page(ctx: dict):
 
         with sub_personal:
             player = st.selectbox(
-                "プレイヤー", players, key="yaku_analysis_player"
+                "雀士", players, key="yaku_analysis_player"
             )
             win_details = parse_win_detail_stats(
                 all_data, player, session_id=filter_session_id
@@ -505,7 +505,7 @@ def render_analysis_page(ctx: dict):
                 )
                 y_comp_rows.append(
                     {
-                        "プレイヤー": p,
+                        "雀士": p,
                         "和了数": wd["total_wins"],
                         "ツモ": wd["tsumo_count"],
                         "ロン": wd["ron_count"],
@@ -655,7 +655,7 @@ def render_analysis_page(ctx: dict):
         st.divider()
         st.subheader("過去の日次合計pt（横並びExcel）を取り込む")
         st.caption(
-            "1列目に日付、横列にプレイヤーごとの日次合計ptが並んだExcelを取り込み、日次ポイント表・累計に合算します。"
+            "1列目に日付、横列に雀士ごとの日次合計ptが並んだExcelを取り込み、日次ポイント表・累計に合算します。"
         )
 
         uploaded_excel = st.file_uploader(
@@ -697,7 +697,7 @@ def render_analysis_page(ctx: dict):
             )
 
             st.info(
-                f"検出日数：{len(detected_dates)}日 ／ プレイヤー列：{len(detected_players)}人（{', '.join(detected_players)}） ／ 保存対象レコード：{len(parsed_records)}件"
+                f"検出日数：{len(detected_dates)}日 ／ 雀士列：{len(detected_players)}人（{', '.join(detected_players)}） ／ 保存対象レコード：{len(parsed_records)}件"
             )
 
             registered_set = set(players)
@@ -706,7 +706,7 @@ def render_analysis_page(ctx: dict):
             ]
             if unregistered:
                 st.warning(
-                    "未登録のプレイヤー名が含まれています（先に「雀士登録」へ追加すると成績表の列にも表示されます）："
+                    "未登録の雀士名が含まれています（先に「雀士登録」へ追加すると成績表の列にも表示されます）："
                     + "、".join(unregistered)
                 )
 
