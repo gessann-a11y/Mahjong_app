@@ -1393,11 +1393,25 @@ if "pending_session_select" in st.session_state:
 if "active_menu_page" not in st.session_state:
     st.session_state["active_menu_page"] = MENU_PAGES[0]
 
+for row_idx, row_items in enumerate(MENU_ROWS, start=1):
+    r_key = f"menu_row_{row_idx}"
+    if r_key not in st.session_state:
+        cur = st.session_state["active_menu_page"]
+        st.session_state[r_key] = cur if cur in row_items else None
 
-def _on_menu_row_select(row_key: str):
-    picked = st.session_state.get(row_key)
+
+def _on_menu_row_select(selected_row_idx: int):
+    clicked_key = f"menu_row_{selected_row_idx}"
+    picked = st.session_state.get(clicked_key)
     if picked in MENU_PAGES:
         st.session_state["active_menu_page"] = picked
+        for other_idx in range(1, len(MENU_ROWS) + 1):
+            if other_idx != selected_row_idx:
+                st.session_state[f"menu_row_{other_idx}"] = None
+    else:
+        cur = st.session_state.get("active_menu_page")
+        for idx, row_items in enumerate(MENU_ROWS, start=1):
+            st.session_state[f"menu_row_{idx}"] = cur if cur in row_items else None
 
 
 current_page = st.session_state["active_menu_page"]
@@ -1407,15 +1421,17 @@ if current_page not in MENU_PAGES:
 
 for row_idx, row_items in enumerate(MENU_ROWS, start=1):
     r_key = f"menu_row_{row_idx}"
+    cur_val = st.session_state.get(r_key)
+    if cur_val is not None and cur_val not in row_items:
+        st.session_state[r_key] = None
     st.segmented_control(
         f"メニュー{row_idx}行目",
         row_items,
-        default=current_page if current_page in row_items else None,
         selection_mode="single",
         label_visibility="collapsed",
         key=r_key,
         on_change=_on_menu_row_select,
-        args=(r_key,),
+        args=(row_idx,),
     )
 
 page = st.session_state.get("active_menu_page") or MENU_PAGES[0]
