@@ -70,6 +70,18 @@ def _normalize_yaku_display_name(raw_name: str, existing_names: set[str]) -> str
     return clean
 
 
+def _dedupe_preserve_order(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in items:
+        clean = str(item).strip()
+        if not clean or clean in seen:
+            continue
+        seen.add(clean)
+        result.append(clean)
+    return result
+
+
 def _is_disabled_for_selection(
     raw_name: str,
     norm_name: str,
@@ -822,7 +834,6 @@ def render_win_page(ctx: dict):
         if lf_rem not in low_freq_ordered:
             low_freq_ordered.append(lf_rem)
 
-    # 一盃口をピンフの直下に配置し、末尾を 三色同刻 → ホンイツ → チンイツ の順に並べる
     reordered_quick: list[str] = []
     ipeiko_name = _normalize_yaku_display_name("一盃口", all_yaku_names)
     has_ipeiko_in_master = (
@@ -839,7 +850,7 @@ def render_win_page(ctx: dict):
     if has_ipeiko_in_master and ipeiko_name not in reordered_quick:
         reordered_quick.append(ipeiko_name)
 
-    consolidated_names = (
+    consolidated_names = _dedupe_preserve_order(
         riichi_ordered
         + reordered_quick
         + han1_names
@@ -851,7 +862,6 @@ def render_win_page(ctx: dict):
 
     yakuhai_options = ["0", "1", "2", "3", "4〜"]
     if consolidated_names:
-        # 縦方向（1列目→2列目→3列目）に上から順へ流し込んで縦の並び順を揃える
         num_cols = 3
         per_col = math.ceil(len(consolidated_names) / num_cols)
         col_buckets = [
