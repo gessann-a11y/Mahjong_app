@@ -95,7 +95,7 @@ YAKUMAN_HAN = 13
 init_db()
 
 st.set_page_config(
-    page_title="雀譜",
+    page_title="習慣中年雀譜",
     layout="centered",
 )
 
@@ -110,7 +110,36 @@ if "pending_write_queue" not in st.session_state:
 
 active_book = st.session_state.active_spreadsheet
 
-st.title("🀄 習慣中年雀譜")
+st.markdown(
+    """
+    <style>
+    .shukan-chunen-title {
+        display: flex;
+        align-items: baseline;
+        gap: 0.35rem;
+        margin: 0 0 0.25rem 0;
+        line-height: 1.2;
+    }
+    .shukan-chunen-prefix {
+        font-size: 0.85rem;
+        font-weight: 600;
+        color: #64748b;
+        letter-spacing: 0.04em;
+    }
+    .shukan-chunen-main {
+        font-size: 2.1rem;
+        font-weight: 800;
+        color: inherit;
+        letter-spacing: 0.03em;
+    }
+    </style>
+    <div class="shukan-chunen-title" aria-label="習慣中年雀譜">
+        <span class="shukan-chunen-prefix">🀄 習慣中年</span>
+        <span class="shukan-chunen-main">雀譜</span>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 st.caption(f"対局/成績管理・AI分析 ｜ 接続先: {active_book}")
 
 MENU_PAGES = [
