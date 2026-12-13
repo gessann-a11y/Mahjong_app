@@ -248,6 +248,21 @@ def render_win_page(ctx: dict):
             color: #6b7280 !important;
             cursor: not-allowed !important;
         }
+        div[data-testid="stElementContainer"]:has(#fu-row-marker) + div[data-testid="stHorizontalBlock"] button {
+            font-size: 0.72rem !important;
+            padding-top: 0.12rem !important;
+            padding-bottom: 0.12rem !important;
+            padding-left: 0.15rem !important;
+            padding-right: 0.15rem !important;
+            min-height: 1.6rem !important;
+        }
+        div[data-testid="stElementContainer"]:has(#fu-row-marker) + div[data-testid="stHorizontalBlock"] button:disabled {
+            opacity: 0.35 !important;
+            background-color: #e5e7eb !important;
+            color: #9ca3af !important;
+            border-color: #d1d5db !important;
+            cursor: not-allowed !important;
+        }
         div[data-testid="stCheckbox"] {
             min-height: 1.25rem !important;
         }
@@ -515,7 +530,6 @@ def render_win_page(ctx: dict):
     if has_pinfu:
         probe_selected["ピンフ"] = 1
 
-    # 25符は常に表示し、七対子未選択時は選択できないように補正する
     display_fu_presets: list[str] = []
     for p in fu_presets:
         p_str = str(p).strip()
@@ -554,22 +568,34 @@ def render_win_page(ctx: dict):
     ):
         st.session_state["win_fu_preset"] = auto_fu_target
 
-    fu_note = "" if has_chitoitsu else "（25符は七対子のみ）"
-    st.caption(f"符（自動判定：{auto_fu_target}符）{fu_note}")
-    fu_choice = st.segmented_control(
-        "符",
-        display_fu_presets,
-        default=auto_fu_target,
-        disabled=False,
-        label_visibility="collapsed",
-        key="win_fu_preset",
-    )
-    if not fu_choice or (
-        not has_chitoitsu and str(fu_choice).strip() == "25"
+    if "win_fu_preset" not in st.session_state or (
+        st.session_state["win_fu_preset"] not in display_fu_presets
     ):
+        st.session_state["win_fu_preset"] = auto_fu_target
+
+    st.caption(f"符（自動判定：{auto_fu_target}符）")
+    st.markdown('<div id="fu-row-marker"></div>', unsafe_allow_html=True)
+    fu_cols = st.columns(len(display_fu_presets))
+    for idx_f, f_opt in enumerate(display_fu_presets):
+        is_fu_25 = str(f_opt).strip() == "25"
+        fu_disabled = is_fu_25 and not has_chitoitsu
+        is_selected_fu = (
+            str(st.session_state.get("win_fu_preset")).strip() == f_opt
+        )
+        btn_label = f"【{f_opt}】" if is_selected_fu else f_opt
+        if fu_cols[idx_f].button(
+            btn_label,
+            key=f"fu_btn_{idx_f}_{f_opt}",
+            disabled=fu_disabled,
+            width="stretch",
+        ):
+            st.session_state["win_fu_preset"] = f_opt
+            st.rerun()
+
+    fu_choice = str(st.session_state.get("win_fu_preset") or auto_fu_target)
+    if not has_chitoitsu and fu_choice.strip() == "25":
         fu_choice = auto_fu_target
-        if st.session_state.get("win_fu_preset") != auto_fu_target:
-            st.session_state["win_fu_preset"] = auto_fu_target
+        st.session_state["win_fu_preset"] = auto_fu_target
 
     if fu_choice == "その他":
         fu_val = int(
