@@ -213,7 +213,7 @@ def _build_session_standings_and_matrix(
         standings_rows.append(
             {
                 "順位": rank_disp,
-                "プレイヤー": p,
+                "雀士": p,
                 "合計pt": pt_disp,
                 "半荘数": d["games"],
                 "平均順位": avg_rank,
@@ -521,7 +521,7 @@ def render_today_results_page(ctx: dict):
             target_players = (
                 list(dict.fromkeys(scoped_session_players + registered_players))
                 if (scoped_session_players or registered_players)
-                else standings_df["プレイヤー"].tolist()
+                else standings_df["雀士"].tolist()
             )
             summary_rows, extra_context = build_session_review_payload(
                 all_data=all_data,

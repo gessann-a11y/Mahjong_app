@@ -95,7 +95,7 @@ YAKUMAN_HAN = 13
 init_db()
 
 st.set_page_config(
-    page_title="雀譜",
+    page_title="習慣中年雀譜",
     layout="centered",
 )
 
@@ -110,16 +110,45 @@ if "pending_write_queue" not in st.session_state:
 
 active_book = st.session_state.active_spreadsheet
 
-st.title("🀄 習慣中年雀譜")
+st.markdown(
+    """
+    <style>
+    .shukan-chunen-title {
+        display: flex;
+        align-items: baseline;
+        gap: 0.35rem;
+        margin: 0 0 0.25rem 0;
+        line-height: 1.2;
+    }
+    .shukan-chunen-prefix {
+        font-size: 0.85rem;
+        font-weight: 600;
+        color: #64748b;
+        letter-spacing: 0.04em;
+    }
+    .shukan-chunen-main {
+        font-size: 2.1rem;
+        font-weight: 800;
+        color: inherit;
+        letter-spacing: 0.03em;
+    }
+    </style>
+    <div class="shukan-chunen-title" aria-label="習慣中年雀譜">
+        <span class="shukan-chunen-prefix">🀄 習慣中年</span>
+        <span class="shukan-chunen-main">雀譜</span>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 st.caption(f"対局/成績管理・AI分析 ｜ 接続先: {active_book}")
 
 MENU_PAGES = [
-    "プレイヤー管理",
+    "雀士登録",
     "対局日管理",
     "半荘登録",
     "和了登録",
     "本日の結果",
-    "分析",
+    "闘牌データ分析",
     "点数一覧",
 ]
 
@@ -901,7 +930,7 @@ def compute_form_streaks_and_mvp(
 
         rows_out.append(
             {
-                "プレイヤー": p,
+                "雀士": p,
                 f"直近{recent_n}戦pt": round(recent_pt),
                 f"直近{recent_n}戦平均着順": (
                     round(recent_avg_rank, 2) if recent_slice else 0.0
@@ -1010,7 +1039,7 @@ def extract_high_score_wins(
                     {
                         "日付": session_date_map.get(sid, "通算"),
                         "区分": grade,
-                        "プレイヤー": player,
+                        "雀士": player,
                         "翻数": f"{han_int}翻"
                         + (f" / {fu_int}符" if fu_int else ""),
                         "和了方法": f"{hand_type}・{method_disp}",
@@ -1041,7 +1070,7 @@ def build_session_review_payload(
 
     per_p: dict[str, dict] = {
         p: {
-            "プレイヤー": p,
+            "雀士": p,
             "半荘数": 0,
             "累計pt": 0.0,
             "1着数": 0,
@@ -1444,7 +1473,7 @@ ctx = {
     "parse_deal_in_matrix": parse_deal_in_matrix,
 }
 
-if page == "プレイヤー管理":
+if page == "雀士登録":
     render_player_page(ctx)
 elif page == "対局日管理":
     render_session_page(ctx)
@@ -1454,7 +1483,7 @@ elif page == "和了登録":
     render_win_page(ctx)
 elif page == "本日の結果":
     render_today_results_page(ctx)
-elif page == "分析":
+elif page == "闘牌データ分析":
     render_analysis_page(ctx)
 elif page == "点数一覧":
     render_score_table_page(ctx)

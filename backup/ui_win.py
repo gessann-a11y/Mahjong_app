@@ -418,7 +418,7 @@ def render_win_page(ctx: dict):
 
     all_players = parse_players(all_data)
     if not all_players:
-        st.warning("先にプレイヤーを登録してください")
+        st.warning("先に雀士を登録してください")
         st.stop()
 
     session_id = None
@@ -1115,7 +1115,7 @@ def render_win_page(ctx: dict):
         elif not non_dora_selected:
             st.error("ドラ以外の役を1つ以上選択してください")
         elif win_type == "ロン" and not loser:
-            st.error("放銃したプレイヤーを選択してください")
+            st.error("放銃した雀士を選択してください")
         else:
             st.session_state.submitting_win = True
             try:
@@ -1187,7 +1187,7 @@ def render_win_page(ctx: dict):
         f_col1, f_col2 = st.columns(2)
         with f_col1:
             hist_player = st.selectbox(
-                "履歴絞り込み（プレイヤー）",
+                "履歴絞り込み（雀士）",
                 ["全員"] + all_players,
                 key="win_hist_player",
             )

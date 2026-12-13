@@ -412,7 +412,7 @@ def parse_games_detail_for_session_ids(all_data, session_ids):
                 records.append(
                     {
                         "回戦": gid_to_label[gid],
-                        "プレイヤー": p,
+                        "雀士": p,
                         "pt": round(pt),
                     }
                 )
@@ -424,7 +424,7 @@ def parse_games_detail_for_session_ids(all_data, session_ids):
     ordered_labels = [
         gid_to_label[gid] for gid in sorted_gids if gid in present_gids
     ]
-    table = df.pivot(index="回戦", columns="プレイヤー", values="pt").fillna(0)
+    table = df.pivot(index="回戦", columns="雀士", values="pt").fillna(0)
     table = table.reindex(index=ordered_labels, columns=player_order).astype(int)
     table.loc["合計"] = table.sum().astype(int)
     return table
@@ -926,7 +926,7 @@ def build_style_win_summary(
 
         summary_rows.append(
             {
-                "プレイヤー": p,
+                "雀士": p,
                 "半荘数": g_cnt,
                 "累計pt": round(st_item["total_pt"]),
                 "平均順位": round(st_item["avg_rank"], 2) if g_cnt > 0 else 0.0,
@@ -1004,7 +1004,7 @@ def build_pregame_preview_payload(
 
     highlights_summary = [
         {
-            "プレイヤー": row["プレイヤー"],
+            "雀士": row["雀士"],
             "連勝・連ラス流れ": row["連勝・連ラス流れ"],
             "最高打点": row["最高打点"],
             "最高素点": row["最高素点"],
