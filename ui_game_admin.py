@@ -578,7 +578,7 @@ def _render_multi_table_editor(
 ) -> dict[str, list[str]]:
     st.markdown("**卓分け設定（A卓・B卓…）**")
     st.caption(
-        "参加者が5人以上のため、卓ごとのメンバーを分けられます。途中の卓替え・メンバー入れ替えもここから更新できます。"
+        "他の卓で選ばれた人は候補から外れるため、残った人から選べます。8人ならA卓4人を選ぶとB卓に残り4人が自動で入ります。"
     )
 
     extra_tables_key = f"extra_tables_{session_id}"
@@ -624,26 +624,68 @@ def _render_multi_table_editor(
             st.rerun()
 
     active_table_names = base_names + extra_tables
+    current_values: dict[str, list[str]] = {}
+    used_so_far: set[str] = set()
+
+    # 1巡目: 既存stateまたは初期割り当てを整理し、2卓構成時や末尾卓への残数自動流し込みを行う
+    for t_name in active_table_names:
+        widget_key = f"table_assign_{session_id}_{_safe_key(t_name)}"
+        if widget_key in st.session_state:
+            raw_vals = [
+                m for m in st.session_state[widget_key] if m in members
+            ]
+        else:
+            raw_vals = [
+                m for m in table_assignments.get(t_name, []) if m in members
+            ]
+
+        # 先に埋まった卓と重複しないようにする
+        dedup_vals: list[str] = []
+        for m in raw_vals:
+            if m not in used_so_far:
+                dedup_vals.append(m)
+                used_so_far.add(m)
+        current_values[t_name] = dedup_vals
+
+    # 2卓構成で、1卓目（A卓）に4人選ばれているときは、2卓目（B卓）に残りを自動セットする
+    if len(active_table_names) == 2:
+        t1, t2 = active_table_names
+        if len(current_values[t1]) == 4:
+            rem_for_t2 = [m for m in members if m not in current_values[t1]]
+            current_values[t2] = rem_for_t2
+            st.session_state[f"table_assign_{session_id}_{_safe_key(t2)}"] = (
+                rem_for_t2
+            )
+
     updated_map: dict[str, list[str]] = {}
     seen_in_tables: dict[str, list[str]] = {}
 
-    for t_name in active_table_names:
+    for idx_t, t_name in enumerate(active_table_names):
         widget_key = f"table_assign_{session_id}_{_safe_key(t_name)}"
-        default_vals = [
-            m for m in table_assignments.get(t_name, []) if m in members
+        other_assigned = {
+            m
+            for other_t, m_list in current_values.items()
+            if other_t != t_name
+            for m in m_list
+        }
+        # 他の卓で選ばれた人を除き、自卓の現在選択は常に候補に含める
+        available_options = [
+            m for m in members if (m not in other_assigned or m in current_values[t_name])
         ]
-        if widget_key not in st.session_state:
-            st.session_state[widget_key] = default_vals
-        else:
-            st.session_state[widget_key] = [
-                m for m in st.session_state[widget_key] if m in members
-            ]
+        valid_current = [
+            m for m in current_values[t_name] if m in available_options
+        ]
+        st.session_state[widget_key] = valid_current
+
+        rem_count = len([m for m in members if m not in other_assigned])
+        label_suffix = f"（残り {rem_count} 人から選択）" if idx_t > 0 else ""
 
         chosen = st.multiselect(
-            f"{t_name} の参加者",
-            members,
+            f"{t_name} の参加者{label_suffix}",
+            available_options,
             key=widget_key,
         )
+        current_values[t_name] = chosen
         updated_map[t_name] = chosen
         for m_name in chosen:
             seen_in_tables.setdefault(m_name, []).append(t_name)
@@ -658,15 +700,6 @@ def _render_multi_table_editor(
             )
         else:
             st.caption(f"{t_name}: 4人確定")
-
-    dup_players = {
-        m: t_list for m, t_list in seen_in_tables.items() if len(t_list) > 1
-    }
-    if dup_players:
-        dup_msg = "、".join(
-            f"{m}（{'・'.join(t_list)}）" for m, t_list in dup_players.items()
-        )
-        st.warning(f"複数卓に重複して入っているプレイヤーがいます: {dup_msg}")
 
     unassigned = [m for m in members if m not in seen_in_tables]
     if unassigned:
