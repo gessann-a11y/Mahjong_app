@@ -626,7 +626,7 @@ def render_player_page(ctx: dict):
                 set_flash("success", f"「{name_clean}」を追加しました")
                 st.rerun()
 
-    st.subheader("登録済みプレイヤー（タップ／クリックで個人成績を表示）")
+    st.subheader("雀士（タップ／クリックで個人成績を表示）")
     players = [
         str(p).strip() for p in parse_players(all_data) if str(p).strip()
     ]
