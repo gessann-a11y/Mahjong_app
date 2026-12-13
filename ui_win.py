@@ -31,7 +31,9 @@ NAKI_DISABLED_YAKU = set(RIICHI_PRIORITY_ORDER) | TSUMO_YAKU_NAMES | {
     "七対子",
     "チートイツ",
 }
-HAN1_PRIORITY_ORDER = [
+
+# 1列目（1ハン役）：嶺上開花・槍槓は一番左の一番下へ
+HAN1_TOP_ORDER = [
     "リーチ",
     "ツモ",
     "タンヤオ",
@@ -39,32 +41,45 @@ HAN1_PRIORITY_ORDER = [
     "一盃口",
     "一発",
     "ハイテイ",
-    "一気通貫",
-    "チャンタ",
 ]
+HAN1_BOTTOM_ORDER = [
+    "嶺上開花",
+    "槍槓",
+]
+
+# 2列目（2ハン役）：オープンリーチはダブルリーチの上、一気通貫・チャンタは2ハンへ
 HAN2_PRIORITY_ORDER = [
+    "オープンリーチ",
     "ダブルリーチ",
     "七対子",
     "三暗刻",
     "三色同順",
+    "一気通貫",
+    "チャンタ",
     "トイトイ",
     "混老頭",
-    "小三元",
     "三色同刻",
     "三槓子",
 ]
+
+# 3列目（3ハン以上）：小三元は4ハン扱いとして3列目に配置
 HAN3_PLUS_PRIORITY_ORDER = [
-    "オープンリーチ",
     "ホンイツ",
     "混一色",
     "チンイツ",
     "清一色",
+    "小三元",
     "二盃口",
     "リャンペーコー",
     "純チャン",
-    "嶺上開花",
-    "槍槓",
 ]
+
+PINNED_LAYOUT_YAKU = (
+    set(HAN1_TOP_ORDER)
+    | set(HAN1_BOTTOM_ORDER)
+    | set(HAN2_PRIORITY_ORDER)
+    | set(HAN3_PLUS_PRIORITY_ORDER)
+)
 UNSELECTED_TABLE_LABEL = "— 卓を選択してください —"
 
 
@@ -790,12 +805,14 @@ def render_win_page(ctx: dict):
                     _normalize_yaku_display_name(raw_y, all_yaku_names)
                 )
 
-    # 3. 3列の役エリア：左＝1ハン役／中央＝2ハン役／右＝3ハン以上（役満・満貫・流局は折りたたみへ）
-    han1_col_items: list[str] = []
+    # 3. 3列の役エリア：左＝1ハン役／中央＝2ハン役／右＝3ハン以上
+    han1_top_items: list[str] = []
+    han1_extra_items: list[str] = []
+    han1_bottom_items: list[str] = []
     han2_col_items: list[str] = []
     han3_plus_col_items: list[str] = []
 
-    for p_name in HAN1_PRIORITY_ORDER:
+    for p_name in HAN1_TOP_ORDER:
         p_clean = _normalize_yaku_display_name(p_name, all_yaku_names)
         if (
             p_clean in all_yaku_names
@@ -804,7 +821,18 @@ def render_win_page(ctx: dict):
             and p_clean not in EXCLUDED_SINGLE_HONORS
             and p_clean not in collapsed_yaku_names
         ):
-            han1_col_items.append(p_clean)
+            han1_top_items.append(p_clean)
+
+    for p_name in HAN1_BOTTOM_ORDER:
+        p_clean = _normalize_yaku_display_name(p_name, all_yaku_names)
+        if (
+            p_clean in all_yaku_names
+            and p_clean not in DORA_ALIAS_NAMES
+            and p_clean not in YAKUHAI_NAMES
+            and p_clean not in EXCLUDED_SINGLE_HONORS
+            and p_clean not in collapsed_yaku_names
+        ):
+            han1_bottom_items.append(p_clean)
 
     for p_name in HAN2_PRIORITY_ORDER:
         p_clean = _normalize_yaku_display_name(p_name, all_yaku_names)
@@ -828,7 +856,16 @@ def render_win_page(ctx: dict):
         ):
             han3_plus_col_items.append(p_clean)
 
-    known_items = set(han1_col_items) | set(han2_col_items) | set(han3_plus_col_items)
+    pinned_set = (
+        set(han1_top_items)
+        | set(han1_bottom_items)
+        | set(han2_col_items)
+        | set(han3_plus_col_items)
+        | {
+            _normalize_yaku_display_name(x, all_yaku_names)
+            for x in PINNED_LAYOUT_YAKU
+        }
+    )
 
     if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns:
         for _, row in yaku_df.iterrows():
@@ -854,7 +891,7 @@ def render_win_page(ctx: dict):
                 or y_name in DORA_ALIAS_NAMES
                 or y_name in YAKUHAI_NAMES
                 or y_name in EXCLUDED_SINGLE_HONORS
-                or y_name in known_items
+                or y_name in pinned_set
             ):
                 continue
 
@@ -864,10 +901,12 @@ def render_win_page(ctx: dict):
             elif h_val_row == 2:
                 han2_col_items.append(y_name)
             else:
-                han1_col_items.append(y_name)
-            known_items.add(y_name)
+                han1_extra_items.append(y_name)
+            pinned_set.add(y_name)
 
-    han1_col_items = _dedupe_preserve_order(han1_col_items)
+    han1_col_items = _dedupe_preserve_order(
+        han1_top_items + han1_extra_items + han1_bottom_items
+    )
     han2_col_items = _dedupe_preserve_order(han2_col_items)
     han3_plus_col_items = _dedupe_preserve_order(han3_plus_col_items)
 
