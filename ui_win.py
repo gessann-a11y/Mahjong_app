@@ -10,6 +10,7 @@ DORA_ALIAS_NAMES = {"ドラ", "赤ドラ", "裏ドラ"}
 YAKUHAI_NAMES = {"役牌"}
 CHITOITSU_NAMES = {"七対子", "チートイツ"}
 TSUMO_YAKU_NAMES = {"ツモ", "門前清自摸和"}
+COLLAPSED_CATEGORIES = {"役満", "満貫", "流局"}
 RIICHI_PRIORITY_ORDER = [
     "リーチ",
     "立直",
@@ -203,12 +204,14 @@ def _render_yaku_checkbox(
     win_type: str,
     special_yaku,
     selected: dict[str, int],
+    key_prefix: str = "quick",
 ):
-    q_key = f"quick_chk_{name}"
+    chk_key = f"{key_prefix}_chk_{name}"
+    cnt_key = f"{key_prefix}_cnt_{name}"
     is_disabled = _is_disabled_for_selection(name, name, hand_type, win_type)
     checked = target_col.checkbox(
         name,
-        key=q_key,
+        key=chk_key,
         disabled=is_disabled,
     )
     if checked and not is_disabled:
@@ -220,7 +223,7 @@ def _render_yaku_checkbox(
                 value=1,
                 step=1,
                 label_visibility="collapsed",
-                key=f"quick_cnt_{name}",
+                key=cnt_key,
             )
             selected[name] = int(cnt)
         else:
@@ -771,7 +774,23 @@ def render_win_page(ctx: dict):
         else set()
     )
 
-    # 3. 3列の役エリア：左＝1ハン役／中央＝2ハン役／右＝3ハン以上
+    collapsed_yaku_names: set[str] = set()
+    if (
+        yaku_df is not None
+        and not yaku_df.empty
+        and "カテゴリ" in yaku_df.columns
+        and "役名" in yaku_df.columns
+    ):
+        for _, row in yaku_df.iterrows():
+            cat_str = str(row.get("カテゴリ", "")).strip()
+            raw_y = str(row.get("役名", "")).strip()
+            if cat_str in COLLAPSED_CATEGORIES and raw_y:
+                collapsed_yaku_names.add(raw_y)
+                collapsed_yaku_names.add(
+                    _normalize_yaku_display_name(raw_y, all_yaku_names)
+                )
+
+    # 3. 3列の役エリア：左＝1ハン役／中央＝2ハン役／右＝3ハン以上（役満・満貫・流局は折りたたみへ）
     han1_col_items: list[str] = []
     han2_col_items: list[str] = []
     han3_plus_col_items: list[str] = []
@@ -783,6 +802,7 @@ def render_win_page(ctx: dict):
             and p_clean not in DORA_ALIAS_NAMES
             and p_clean not in YAKUHAI_NAMES
             and p_clean not in EXCLUDED_SINGLE_HONORS
+            and p_clean not in collapsed_yaku_names
         ):
             han1_col_items.append(p_clean)
 
@@ -793,6 +813,7 @@ def render_win_page(ctx: dict):
             and p_clean not in DORA_ALIAS_NAMES
             and p_clean not in YAKUHAI_NAMES
             and p_clean not in EXCLUDED_SINGLE_HONORS
+            and p_clean not in collapsed_yaku_names
         ):
             han2_col_items.append(p_clean)
 
@@ -803,6 +824,7 @@ def render_win_page(ctx: dict):
             and p_clean not in DORA_ALIAS_NAMES
             and p_clean not in YAKUHAI_NAMES
             and p_clean not in EXCLUDED_SINGLE_HONORS
+            and p_clean not in collapsed_yaku_names
         ):
             han3_plus_col_items.append(p_clean)
 
@@ -811,8 +833,15 @@ def render_win_page(ctx: dict):
     if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns:
         for _, row in yaku_df.iterrows():
             raw_y = str(row.get("役名", "")).strip()
+            cat_str = (
+                str(row.get("カテゴリ", "")).strip()
+                if "カテゴリ" in row.index
+                else ""
+            )
             if (
                 not raw_y
+                or cat_str in COLLAPSED_CATEGORIES
+                or raw_y in collapsed_yaku_names
                 or raw_y in EXCLUDED_SINGLE_HONORS
                 or raw_y in DORA_ALIAS_NAMES
                 or raw_y in YAKUHAI_NAMES
@@ -821,6 +850,7 @@ def render_win_page(ctx: dict):
             y_name = _normalize_yaku_display_name(raw_y, all_yaku_names)
             if (
                 not y_name
+                or y_name in collapsed_yaku_names
                 or y_name in DORA_ALIAS_NAMES
                 or y_name in YAKUHAI_NAMES
                 or y_name in EXCLUDED_SINGLE_HONORS
@@ -852,6 +882,7 @@ def render_win_page(ctx: dict):
                 win_type=win_type,
                 special_yaku=special_yaku,
                 selected=selected,
+                key_prefix="quick",
             )
     with col2:
         st.caption("2ハン")
@@ -863,6 +894,7 @@ def render_win_page(ctx: dict):
                 win_type=win_type,
                 special_yaku=special_yaku,
                 selected=selected,
+                key_prefix="quick",
             )
     with col3:
         st.caption("3ハン以上")
@@ -874,10 +906,12 @@ def render_win_page(ctx: dict):
                 win_type=win_type,
                 special_yaku=special_yaku,
                 selected=selected,
+                key_prefix="quick",
             )
 
     consolidated_names = han1_col_items + han2_col_items + han3_plus_col_items
 
+    # 4. 役満・満貫・流局などのカテゴリは折りたたみ（st.expander）で表示
     if (
         yaku_df is not None
         and not yaku_df.empty
@@ -893,6 +927,7 @@ def render_win_page(ctx: dict):
         )
 
         for category in categories:
+            cat_name = str(category).strip()
             target = yaku_df[
                 (yaku_df["カテゴリ"] == category)
                 & (
@@ -905,8 +940,9 @@ def render_win_page(ctx: dict):
             if target.empty:
                 continue
 
-            with st.expander(f"{category}（{len(target)}）", expanded=False):
+            with st.expander(f"{cat_name}（{len(target)}）", expanded=False):
                 cat_cols = st.columns(3)
+                rendered_in_cat: set[str] = set()
                 for i, (_, row) in enumerate(target.iterrows()):
                     raw_name = str(row["役名"]).strip()
                     name = _normalize_yaku_display_name(
@@ -918,11 +954,13 @@ def render_win_page(ctx: dict):
                         or name in DORA_ALIAS_NAMES
                         or name in YAKUHAI_NAMES
                         or name in selected
+                        or name in rendered_in_cat
                     ):
                         continue
+                    rendered_in_cat.add(name)
                     target_col = cat_cols[i % 3]
-                    chk_key = f"yaku_chk_{category}_{name}"
-                    cnt_key = f"yaku_cnt_{category}_{name}"
+                    chk_key = f"yaku_chk_{cat_name}_{name}"
+                    cnt_key = f"yaku_cnt_{cat_name}_{name}"
                     is_disabled = _is_disabled_for_selection(
                         raw_name, name, hand_type, win_type
                     )
