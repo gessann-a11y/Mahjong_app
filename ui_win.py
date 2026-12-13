@@ -515,7 +515,7 @@ def render_win_page(ctx: dict):
     if has_pinfu:
         probe_selected["ピンフ"] = 1
 
-    # 25符は常に表示し、七対子未選択時はグレーアウト（disabled）にする
+    # 25符は常に表示し、七対子未選択時は選択できないように補正する
     display_fu_presets: list[str] = []
     for p in fu_presets:
         p_str = str(p).strip()
@@ -554,14 +554,13 @@ def render_win_page(ctx: dict):
     ):
         st.session_state["win_fu_preset"] = auto_fu_target
 
-    disabled_fu_options = [] if has_chitoitsu else ["25"]
-
-    st.caption(f"符（自動判定：{auto_fu_target}符）")
+    fu_note = "" if has_chitoitsu else "（25符は七対子のみ）"
+    st.caption(f"符（自動判定：{auto_fu_target}符）{fu_note}")
     fu_choice = st.segmented_control(
         "符",
         display_fu_presets,
         default=auto_fu_target,
-        disabled=disabled_fu_options,
+        disabled=False,
         label_visibility="collapsed",
         key="win_fu_preset",
     )
@@ -569,6 +568,8 @@ def render_win_page(ctx: dict):
         not has_chitoitsu and str(fu_choice).strip() == "25"
     ):
         fu_choice = auto_fu_target
+        if st.session_state.get("win_fu_preset") != auto_fu_target:
+            st.session_state["win_fu_preset"] = auto_fu_target
 
     if fu_choice == "その他":
         fu_val = int(
