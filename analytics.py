@@ -711,9 +711,10 @@ def parse_cumulative_pt_trend(
             if sid_filter is not None and sid != sid_filter:
                 continue
             d_str = session_dates.get(sid, "")
-            ordered_games.append((gid, f"#{gid} ({d_str} {rnd}R)"))
+            # (d_str, sid, rnd, gid) の昇順で 1R -> 8R の流れを保証する
+            ordered_games.append((d_str, sid, rnd, gid, f"#{gid} ({d_str} {rnd}R)"))
 
-    ordered_games.sort(key=lambda x: x[0])
+    ordered_games.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
     if not ordered_games:
         return pd.DataFrame()
 
@@ -726,18 +727,28 @@ def parse_cumulative_pt_trend(
             if gid is not None and pt is not None and p:
                 pt_by_game.setdefault(gid, {})[p] = pt
 
-    running = {p: 0.0 for p in players}
+    # 対象半荘に1度も登場していないプレイヤーは除外して見やすくする
+    active_players = [
+        p
+        for p in players
+        if any(p in pt_by_game.get(item[3], {}) for item in ordered_games)
+    ]
+    target_players = active_players if active_players else list(players)
+
+    running = {p: 0.0 for p in target_players}
     records = [dict(running)]
     labels = ["開始"]
 
-    for gid, label in ordered_games:
+    for _, _, _, gid, label in ordered_games:
         game_pts = pt_by_game.get(gid, {})
-        for p in players:
+        for p in target_players:
             running[p] += game_pts.get(p, 0.0)
         labels.append(label)
         records.append(dict(running))
 
-    return pd.DataFrame(records, index=labels)
+    df = pd.DataFrame(records, index=labels)
+    df.index.name = "半荘"
+    return df
 
 
 def build_style_win_summary(
