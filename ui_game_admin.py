@@ -1122,7 +1122,6 @@ def render_game_page(ctx: dict):
                 <div style="border: 1px solid rgba(49, 51, 63, 0.2); border-radius: 0.5rem; padding: 0.45rem 0.65rem; background-color: #f8fafc; margin-bottom: 0.35rem;">
                     <div style="font-size: 0.78rem; color: #475569; margin-bottom: 0.15rem;">{last_one}（自動）</div>
                     <div style="font-size: 1.05rem; font-weight: 700; color: #0f172a; line-height: 1.25;">{rem_100}</div>
-                    <div style="font-size: 0.72rem; color: #64748b;">{rem_100 * 100:,}点</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
