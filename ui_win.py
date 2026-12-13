@@ -29,7 +29,7 @@ NAKI_DISABLED_YAKU = set(RIICHI_PRIORITY_ORDER) | TSUMO_YAKU_NAMES | {
     "七対子",
     "チートイツ",
 }
-TOP_PROMOTED_YAKU = [
+BOTTOM_YAKU_ORDER = [
     "ホンイツ",
     "混一色",
     "チンイツ",
@@ -693,20 +693,20 @@ def render_win_page(ctx: dict):
         ):
             quick_ordered.append(q_clean)
 
-    promoted_ordered: list[str] = []
-    for p_name in TOP_PROMOTED_YAKU:
-        p_clean = _normalize_yaku_display_name(p_name, all_yaku_names)
+    bottom_ordered: list[str] = []
+    for b_name in BOTTOM_YAKU_ORDER:
+        b_clean = _normalize_yaku_display_name(b_name, all_yaku_names)
         if (
-            p_clean in all_yaku_names
-            and p_clean not in DORA_ALIAS_NAMES
-            and p_clean not in EXCLUDED_SINGLE_HONORS
-            and p_clean not in riichi_ordered
-            and p_clean not in quick_ordered
-            and p_clean not in promoted_ordered
+            b_clean in all_yaku_names
+            and b_clean not in DORA_ALIAS_NAMES
+            and b_clean not in EXCLUDED_SINGLE_HONORS
+            and b_clean not in riichi_ordered
+            and b_clean not in quick_ordered
+            and b_clean not in bottom_ordered
         ):
-            promoted_ordered.append(p_clean)
+            bottom_ordered.append(b_clean)
 
-    already_picked = set(riichi_ordered) | set(quick_ordered) | set(promoted_ordered)
+    already_picked = set(riichi_ordered) | set(quick_ordered) | set(bottom_ordered)
     low_freq_set = set(LOW_FREQ_YAKU_ORDER)
 
     han1_names: list[str] = []
@@ -756,14 +756,15 @@ def render_win_page(ctx: dict):
         if lf_rem not in low_freq_ordered:
             low_freq_ordered.append(lf_rem)
 
+    # ホンイツ・チンイツは一番下（末尾）に配置
     consolidated_names = (
         riichi_ordered
         + quick_ordered
-        + promoted_ordered
         + han1_names
         + han2_names
         + low_freq_ordered
         + han3_tail_names
+        + bottom_ordered
     )
 
     yakuhai_options = ["0", "1", "2", "3", "4〜"]
