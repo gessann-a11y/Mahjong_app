@@ -53,6 +53,7 @@ from db_gsheet import (
 from master_loader import load_yaku_master
 from ui_analysis import render_analysis_page
 from ui_game_admin import (
+    UNSELECTED_SESSION_LABEL,
     render_game_page,
     render_player_page,
     render_session_page,
@@ -117,7 +118,6 @@ MENU_PAGES = [
     "点数一覧",
 ]
 
-# ドラは「ドラ」に統一
 DORA_YAKU = ["ドラ"]
 SPECIAL_YAKU = ["役牌", "ドラ"]
 FU_PRESETS = ["20", "25", "30", "40", "50", "その他"]
@@ -135,10 +135,6 @@ QUICK_YAKU_CANDIDATES = [
 
 
 def round_goshu_rokunyuu(val_1000_unit: float) -> int:
-    """
-    1000点単位の数値に対して5捨6入を行う。
-    小数第1位が 6 以上なら切り上げ、5 以下は切り捨て。
-    """
     tenths = int(round(float(val_1000_unit) * 10.0))
     sign = 1 if tenths >= 0 else -1
     abs_tenths = abs(tenths)
@@ -150,7 +146,6 @@ def round_goshu_rokunyuu(val_1000_unit: float) -> int:
 
 
 def round_score_to_1000(score: int) -> int:
-    """素点を1000点単位で5捨6入する（例: 14,600 -> 15,000, 14,500 -> 14,000）"""
     return round_goshu_rokunyuu(int(score) / 1000.0) * 1000
 
 
@@ -160,9 +155,6 @@ def calc_points(
     attacker: str | None = None,
     tobi_awarded_count: int = 0,
 ) -> list[dict]:
-    """
-    2〜4位は素点を1000点単位で5捨6入してから計算し、1位は2〜4位のpt合計のマイナスで算出する。
-    """
     try:
         raw_rows = _db_calc_points(
             scores,
@@ -237,9 +229,6 @@ def calc_points(
     return rows_out
 
 
-# ------------------------
-# 日付・キャッシュ・通知・翻数・点数計算ヘルパー
-# ------------------------
 def get_today_jst_str() -> str:
     return datetime.now(JST).date().isoformat()
 
@@ -963,9 +952,6 @@ def _save_win_unified(
     han=None,
     book_target: str = DEFAULT_BOOK_NAME,
 ):
-    """
-    赤ドラ・裏ドラを「ドラ」へ合算して保存するラッパー。
-    """
     normalized_selected: dict[str, int] = {}
     for k, v in dict(selected).items():
         y_key = (
@@ -1025,12 +1011,28 @@ def reset_win_form_state(default_player: str | None = None):
     st.session_state["win_player_other_select"] = "— 並んでいる人から選ぶ —"
     st.session_state["win_loser_other_select"] = "— 並んでいる人から選ぶ —"
     st.session_state["win_han_manual_chk"] = False
-
-    # 和了者はデフォルト未選択状態に戻す
     st.session_state["win_player_seg"] = None
 
 
-# ウィジェット生成前に「本日の対局終了」リセットを処理する
+def _clear_all_session_selectors_for_new_day():
+    st.session_state["session_manager_select"] = UNSELECTED_SESSION_LABEL
+    st.session_state["session_manager_keep_unselected"] = True
+    st.session_state["hanchou_session_select"] = UNSELECTED_SESSION_LABEL
+    st.session_state["hanchou_session_keep_unselected"] = True
+    st.session_state["win_session_select"] = UNSELECTED_SESSION_LABEL
+    st.session_state["win_session_keep_unselected"] = True
+    st.session_state["today_results_session_select"] = UNSELECTED_SESSION_LABEL
+    st.session_state["today_results_session_keep_unselected"] = True
+
+
+today_str = get_today_jst_str()
+prev_seen_date = st.session_state.get("last_seen_jst_date")
+if prev_seen_date is not None and prev_seen_date != today_str:
+    st.session_state["end_day_reset_requested"] = True
+    st.session_state["new_day_rollover_triggered"] = True
+st.session_state["last_seen_jst_date"] = today_str
+
+
 if st.session_state.pop("end_day_reset_requested", False):
     prefixes_to_clear = (
         "table_players_",
@@ -1047,6 +1049,7 @@ if st.session_state.pop("end_day_reset_requested", False):
         "tobi_no_award_",
         "tie_order_",
         "auto_last_",
+        "del_game_select_",
         "yaku_chk_",
         "quick_chk_",
         "dora_chk_",
@@ -1062,6 +1065,8 @@ if st.session_state.pop("end_day_reset_requested", False):
         "session_manager_select",
         "pending_session_select",
         "hanchou_session_select",
+        "win_session_select",
+        "confirm_delete_game",
         "win_last_candidate_sig",
         "win_player_seg",
         "win_player_other_select",
@@ -1083,9 +1088,8 @@ if st.session_state.pop("end_day_reset_requested", False):
     for ek in exact_keys_to_clear:
         st.session_state.pop(ek, None)
 
-    # 対局日管理の「対局日を選択」を未選択状態にし、その日の参加者を空白化するフラグを立てる
-    st.session_state["session_manager_select"] = None
-    st.session_state["session_manager_cleared_by_end_day"] = True
+    st.session_state["end_day_game_reset_flag"] = True
+    _clear_all_session_selectors_for_new_day()
     for sid_item, _ in parse_sessions(
         st.session_state.get("last_good_all_data", {}).get(
             st.session_state.get("active_spreadsheet", DEFAULT_BOOK_NAME), {}
@@ -1094,8 +1098,11 @@ if st.session_state.pop("end_day_reset_requested", False):
         st.session_state[f"cleared_session_members_{sid_item}"] = True
         st.session_state[f"session_members_{sid_item}"] = []
 
-    # 和了登録の対局日を「記録しない（通算扱い）」に設定
-    st.session_state["win_session_select"] = "記録しない（通算扱い）"
+    if st.session_state.pop("new_day_rollover_triggered", False):
+        set_flash(
+            "info",
+            f"日付が変わったため（{today_str}）、対局日の選択をすべて未選択状態にリセットしました",
+        )
 
 
 if st.session_state.pop("scroll_top_requested", False):
@@ -1173,14 +1180,18 @@ if (
 
 yaku_df = cached_yaku_master()
 all_data = load_all_data_with_fallback(active_book)
-today_str = get_today_jst_str()
 sessions = parse_sessions(all_data)
-default_session_label = pick_default_session_label(sessions, today_str)
+default_session_label = (
+    UNSELECTED_SESSION_LABEL
+    if st.session_state.get("hanchou_session_keep_unselected", False)
+    else pick_default_session_label(sessions, today_str)
+)
 
 if "pending_session_select" in st.session_state:
     pending_sel = st.session_state.pop("pending_session_select")
     valid_labels = {f"{d} (ID:{sid})" for sid, d in sessions}
     if pending_sel in valid_labels:
+        st.session_state["session_manager_keep_unselected"] = False
         st.session_state["session_manager_select"] = pending_sel
 
 page = st.segmented_control(
@@ -1200,6 +1211,7 @@ ctx = {
     "today_str": today_str,
     "sessions": sessions,
     "default_session_label": default_session_label,
+    "unselected_session_label": UNSELECTED_SESSION_LABEL,
     "all_data": all_data,
     "yaku_df": yaku_df,
     "dora_yaku": DORA_YAKU,

@@ -16,12 +16,15 @@ REQUIRED_SHEETS = [
     "players",
     "sessions",
     "session_players",
+    "session_tables",
     "games",
     "game_results",
     "win_events",
     "win_yaku",
     "daily_summaries",
 ]
+
+SESSION_TABLES_HEADERS = ["session_id", "table_name", "player_name"]
 
 scope = [
     "https://spreadsheets.google.com/feeds",
@@ -187,6 +190,27 @@ def get_worksheet(sheet_name: str, book_target: str | None = None):
     return book.worksheet(sheet_name)
 
 
+def _ensure_session_tables_worksheet(book_target: str | None = None):
+    book = open_target_book(book_target)
+    try:
+        ws = book.worksheet("session_tables")
+    except Exception:
+        ws = book.add_worksheet(title="session_tables", rows=200, cols=5)
+        ws.append_row(SESSION_TABLES_HEADERS, value_input_option="USER_ENTERED")
+        return ws
+
+    vals = ws.get_all_values()
+    if not vals:
+        ws.append_row(SESSION_TABLES_HEADERS, value_input_option="USER_ENTERED")
+    elif vals[0][:3] != SESSION_TABLES_HEADERS:
+        ws.update(
+            "A1:C1",
+            [SESSION_TABLES_HEADERS],
+            value_input_option="USER_ENTERED",
+        )
+    return ws
+
+
 def init_db():
     pass
 
@@ -240,6 +264,104 @@ def build_excel_backup(all_data: dict):
             df.to_excel(writer, sheet_name=sheet_name[:31], index=False)
     output.seek(0)
     return output.getvalue()
+
+
+# ------------------------
+# 卓割り当て・半荘の卓紐づけ（Google Sheets 連動）
+# ------------------------
+def load_session_tables_from_sheet(
+    book_target: str | None, session_id: int | str
+) -> dict[str, list[str]]:
+    target_sid = str(session_id).strip()
+    if not target_sid:
+        return {}
+    try:
+        ws = get_worksheet("session_tables", book_target)
+        rows = ws.get_all_values()
+    except Exception:
+        return {}
+
+    grouped: dict[str, list[str]] = {}
+    for row in rows[1:]:
+        if len(row) >= 3:
+            sid = str(row[0]).strip()
+            t_name = str(row[1]).strip()
+            p_name = str(row[2]).strip()
+            if sid == target_sid and t_name and p_name:
+                lst = grouped.setdefault(t_name, [])
+                if p_name not in lst:
+                    lst.append(p_name)
+    return grouped
+
+
+def save_session_tables_to_sheet(
+    book_target: str | None,
+    session_id: int | str,
+    assignments: dict[str, list[str]],
+) -> None:
+    target_sid = str(session_id).strip()
+    if not target_sid:
+        return
+
+    ws = _ensure_session_tables_worksheet(book_target)
+    all_rows = ws.get_all_values()
+
+    kept_rows: list[list[str]] = []
+    for row in all_rows[1:]:
+        if not any(str(c).strip() for c in row):
+            continue
+        sid = str(row[0]).strip() if len(row) >= 1 else ""
+        if sid != target_sid:
+            kept_rows.append(
+                [
+                    str(row[0]).strip() if len(row) >= 1 else "",
+                    str(row[1]).strip() if len(row) >= 2 else "",
+                    str(row[2]).strip() if len(row) >= 3 else "",
+                ]
+            )
+
+    new_rows: list[list[str]] = []
+    for t_name, players in (assignments or {}).items():
+        t_clean = str(t_name).strip()
+        if not t_clean:
+            continue
+        seen_p: set[str] = set()
+        for p in players or []:
+            p_clean = str(p).strip()
+            if p_clean and p_clean not in seen_p:
+                seen_p.add(p_clean)
+                new_rows.append([target_sid, t_clean, p_clean])
+
+    _replace_sheet_rows(ws, SESSION_TABLES_HEADERS, kept_rows + new_rows)
+
+
+def save_game_table_to_sheet(
+    book_target: str | None,
+    game_id: int | str,
+    table_name: str | None,
+) -> None:
+    target_gid = str(game_id).strip()
+    t_clean = str(table_name).strip() if table_name else ""
+    if not target_gid or not t_clean:
+        return
+
+    ws = get_worksheet("games", book_target)
+    rows = ws.get_all_values()
+    if not rows:
+        return
+
+    header = list(rows[0])
+    while len(header) < 4:
+        header.append("")
+    if not str(header[3]).strip():
+        header[3] = "table_name"
+        ws.update("A1:D1", [header[:4]], value_input_option="USER_ENTERED")
+
+    for idx, row in enumerate(rows[1:], start=2):
+        gid = str(row[0]).strip() if len(row) >= 1 else ""
+        if gid == target_gid:
+            ws.update_cell(idx, 4, _sanitize_cell(t_clean))
+            break
 
 
 # ------------------------
@@ -416,7 +538,14 @@ def create_game(
         if resolved_round is None or resolved_round <= 0:
             resolved_round = 1
 
-    ws.append_row([_sanitize_cell(game_id), _sanitize_cell(sid_target), int(resolved_round)])
+    ws.append_row(
+        [
+            _sanitize_cell(game_id),
+            _sanitize_cell(sid_target),
+            int(resolved_round),
+            "",
+        ]
+    )
     return game_id, int(resolved_round)
 
 

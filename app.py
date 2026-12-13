@@ -45,9 +45,12 @@ from db_gsheet import (
     fetch_all_sheets_data,
     init_db,
     list_available_spreadsheets,
+    load_session_tables_from_sheet,
     parse_wide_daily_summary_excel,
     save_daily_summaries_batch,
     save_game_results_batch,
+    save_game_table_to_sheet,
+    save_session_tables_to_sheet,
     save_win,
 )
 from master_loader import load_yaku_master
@@ -68,7 +71,8 @@ SHEET_HEADERS = {
     "players": ["player_name"],
     "sessions": ["session_id", "date"],
     "session_players": ["session_id", "player_name"],
-    "games": ["game_id", "session_id", "round_no"],
+    "session_tables": ["session_id", "table_name", "player_name"],
+    "games": ["game_id", "session_id", "round_no", "table_name"],
     "game_results": ["game_id", "player", "score", "rank", "point"],
     "win_events": [
         "win_id",
@@ -245,6 +249,139 @@ def pick_default_session_label(
     return f"{latest_date} (ID:{latest_sid})"
 
 
+def get_next_table_name(existing_names: list[str]) -> str:
+    used = {str(n).strip() for n in existing_names if str(n).strip()}
+    for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        candidate = f"{ch}卓"
+        if candidate not in used:
+            return candidate
+    idx = len(used) + 1
+    while f"{idx}卓" in used:
+        idx += 1
+    return f"{idx}卓"
+
+
+def get_session_table_assignments(
+    all_data: dict, session_id: int
+) -> dict[str, list[str]]:
+    sid_str = str(session_id).strip()
+    state_map = st.session_state.setdefault("session_table_assignments", {})
+    if sid_str in state_map and isinstance(state_map[sid_str], dict):
+        cleaned = {
+            str(t).strip(): [
+                str(m).strip() for m in (ms or []) if str(m).strip()
+            ]
+            for t, ms in state_map[sid_str].items()
+            if str(t).strip()
+        }
+        if cleaned:
+            return cleaned
+
+    sheet_rows = all_data.get("session_tables", [])
+    grouped_from_all: dict[str, list[str]] = {}
+    for row in sheet_rows[1:]:
+        if len(row) >= 3:
+            if (
+                str(row[0]).strip() == sid_str
+                and str(row[1]).strip()
+                and str(row[2]).strip()
+            ):
+                t_nm = str(row[1]).strip()
+                p_nm = str(row[2]).strip()
+                lst = grouped_from_all.setdefault(t_nm, [])
+                if p_nm not in lst:
+                    lst.append(p_nm)
+    if grouped_from_all:
+        state_map[sid_str] = grouped_from_all
+        return grouped_from_all
+
+    try:
+        sheet_loaded = load_session_tables_from_sheet(active_book, session_id)
+        if sheet_loaded:
+            state_map[sid_str] = sheet_loaded
+            return sheet_loaded
+    except Exception:
+        pass
+
+    members = [
+        str(m).strip()
+        for m in parse_session_players(all_data, session_id)
+        if str(m).strip()
+    ]
+    if len(members) >= 5:
+        initial: dict[str, list[str]] = {
+            "A卓": members[:4],
+            "B卓": members[4:8],
+        }
+        if len(members) > 8:
+            for start in range(8, len(members), 4):
+                t_label = get_next_table_name(list(initial.keys()))
+                initial[t_label] = members[start : start + 4]
+        state_map[sid_str] = initial
+        return initial
+
+    return {}
+
+
+def set_session_table_assignments(
+    session_id: int, assignments: dict[str, list[str]]
+) -> None:
+    sid_str = str(session_id).strip()
+    state_map = st.session_state.setdefault("session_table_assignments", {})
+    normalized: dict[str, list[str]] = {}
+    for t_name, m_list in (assignments or {}).items():
+        t_clean = str(t_name).strip()
+        if not t_clean:
+            continue
+        uniq: list[str] = []
+        for m in m_list or []:
+            m_clean = str(m).strip()
+            if m_clean and m_clean not in uniq:
+                uniq.append(m_clean)
+        normalized[t_clean] = uniq
+
+    state_map[sid_str] = normalized
+    try:
+        save_session_tables_to_sheet(active_book, session_id, normalized)
+    except Exception:
+        pass
+
+
+def bind_game_to_table(
+    session_id: int, game_id: str, table_name: str | None
+) -> None:
+    if not table_name:
+        return
+    sid_str = str(session_id).strip()
+    gid_str = str(game_id).strip()
+    t_clean = str(table_name).strip()
+    if not gid_str or not t_clean:
+        return
+
+    game_map = st.session_state.setdefault("game_table_map", {})
+    game_map.setdefault(sid_str, {})[gid_str] = t_clean
+    try:
+        save_game_table_to_sheet(active_book, gid_str, t_clean)
+    except Exception:
+        pass
+
+
+def get_game_table_map(all_data: dict, session_id: int) -> dict[str, str]:
+    sid_str = str(session_id).strip()
+    game_map = st.session_state.setdefault("game_table_map", {})
+    result = dict(game_map.get(sid_str, {}))
+
+    for row in all_data.get("games", [])[1:]:
+        if len(row) >= 2:
+            gid = str(row[0]).strip()
+            sid = str(row[1]).strip()
+            if sid == sid_str and gid and gid not in result and len(row) >= 4:
+                t_val = str(row[3]).strip()
+                if t_val:
+                    result[gid] = t_val
+    return result
+
+
 def _round_up_100(val: float) -> int:
     return int(math.ceil(val / 100.0) * 100)
 
@@ -358,6 +495,8 @@ def load_all_data_with_fallback(book_target: str) -> dict:
 
 def clear_all_caches():
     st.cache_data.clear()
+    st.session_state.pop("session_table_assignments", None)
+    st.session_state.pop("game_table_map", None)
 
 
 def force_refresh_all_data(book_target: str) -> dict:
@@ -403,7 +542,10 @@ def retry_queued_writes() -> tuple[int, int]:
             if kind == "game":
                 sid = entry["session_id"]
                 results = entry["results"]
+                t_name = entry.get("table_name")
                 gid, _ = create_game_safe(sid, book_target=book)
+                if t_name:
+                    bind_game_to_table(sid, gid, t_name)
                 run_with_retry(
                     save_game_results_batch, gid, results, book_target=book
                 )
@@ -491,8 +633,13 @@ def _render_pending_write_queue_banner():
                     f"{r['player']}:{int(r['point']):+d}"
                     for r in item.get("results", [])
                 )
+                t_txt = (
+                    f" / {item.get('table_name')}"
+                    if item.get("table_name")
+                    else ""
+                )
                 st.caption(
-                    f"{idx}. [{item.get('saved_at', '')}] 半荘控え（対局ID:{item.get('session_id')} / {pts_txt}）"
+                    f"{idx}. [{item.get('saved_at', '')}] 半荘控え（対局ID:{item.get('session_id')}{t_txt} / {pts_txt}）"
                 )
             elif item.get("kind") == "win":
                 st.caption(
@@ -869,7 +1016,11 @@ def extract_high_score_wins(
 
 
 def build_session_review_payload(
-    all_data: dict, players: list[str], session_id: str, scope_label: str
+    all_data: dict,
+    players: list[str],
+    session_id: str,
+    scope_label: str,
+    allowed_game_ids: set[str] | None = None,
 ) -> tuple[list[dict], dict]:
     target_sid = str(session_id).strip()
     game_ids_in_session = {
@@ -877,6 +1028,10 @@ def build_session_review_payload(
         for row in all_data.get("games", [])[1:]
         if len(row) >= 2 and str(row[1]).strip() == target_sid
     }
+    if allowed_game_ids is not None:
+        game_ids_in_session = game_ids_in_session & {
+            str(x).strip() for x in allowed_game_ids
+        }
 
     per_p: dict[str, dict] = {
         p: {
@@ -1050,6 +1205,10 @@ if st.session_state.pop("end_day_reset_requested", False):
         "tie_order_",
         "auto_last_",
         "del_game_select_",
+        "hanchou_table_select_",
+        "win_table_select_",
+        "today_result_scope_",
+        "roster_sig_",
         "yaku_chk_",
         "quick_chk_",
         "dora_chk_",
@@ -1066,6 +1225,7 @@ if st.session_state.pop("end_day_reset_requested", False):
         "pending_session_select",
         "hanchou_session_select",
         "win_session_select",
+        "today_results_session_select",
         "confirm_delete_game",
         "win_last_candidate_sig",
         "win_player_seg",
@@ -1235,6 +1395,11 @@ ctx = {
     "compute_form_streaks_and_mvp": compute_form_streaks_and_mvp,
     "extract_high_score_wins": extract_high_score_wins,
     "build_session_review_payload": build_session_review_payload,
+    "get_next_table_name": get_next_table_name,
+    "get_session_table_assignments": get_session_table_assignments,
+    "set_session_table_assignments": set_session_table_assignments,
+    "bind_game_to_table": bind_game_to_table,
+    "get_game_table_map": get_game_table_map,
     "add_player": add_player,
     "create_session": create_session,
     "add_session_players": add_session_players,

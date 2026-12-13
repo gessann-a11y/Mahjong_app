@@ -4,6 +4,8 @@ import pandas as pd
 import streamlit as st
 from ui_game_admin import render_latest_data_sync_bar
 
+UNSELECTED_SESSION_LABEL = "— 対局日を選択してください —"
+
 
 def _format_ai_comment_text(raw_text) -> str:
     if isinstance(raw_text, tuple):
@@ -240,6 +242,9 @@ def render_today_results_page(ctx: dict):
     active_book = ctx["active_book"]
     sessions = ctx["sessions"]
     default_session_label = ctx["default_session_label"]
+    unselected_label = ctx.get(
+        "unselected_session_label", UNSELECTED_SESSION_LABEL
+    )
     today_str = ctx["today_str"]
     all_data = ctx["all_data"]
     parse_players = ctx["parse_players"]
@@ -257,12 +262,36 @@ def render_today_results_page(ctx: dict):
         return
 
     session_options = {f"{d} (ID:{sid})": sid for sid, d in sessions}
-    labels = list(session_options.keys())
-    default_idx = (
-        labels.index(default_session_label)
-        if default_session_label in labels
-        else 0
+    labels = [unselected_label] + list(session_options.keys())
+
+    keep_unselected = bool(
+        st.session_state.get("today_results_session_keep_unselected", False)
     )
+
+    if keep_unselected:
+        cur_sel = st.session_state.get("today_results_session_select")
+        if cur_sel and cur_sel != unselected_label and cur_sel in session_options:
+            st.session_state["today_results_session_keep_unselected"] = False
+            default_idx = labels.index(cur_sel)
+        else:
+            st.session_state["today_results_session_select"] = unselected_label
+            default_idx = 0
+    elif "today_results_session_select" in st.session_state:
+        cur_sel = st.session_state["today_results_session_select"]
+        if cur_sel in labels:
+            default_idx = labels.index(cur_sel)
+        else:
+            st.session_state["today_results_session_select"] = unselected_label
+            default_idx = 0
+    else:
+        if (
+            default_session_label
+            and default_session_label != unselected_label
+            and default_session_label in labels
+        ):
+            default_idx = labels.index(default_session_label)
+        else:
+            default_idx = 0
 
     selected_label = st.selectbox(
         "表示する対局日",
@@ -270,6 +299,16 @@ def render_today_results_page(ctx: dict):
         index=default_idx,
         key="today_results_session_select",
     )
+
+    if selected_label and selected_label != unselected_label:
+        st.session_state["today_results_session_keep_unselected"] = False
+
+    if not selected_label or selected_label == unselected_label:
+        st.caption(
+            "現在、対局日は未選択状態です。上の欄から表示する対局日を選択してください。"
+        )
+        return
+
     session_id = session_options[selected_label]
 
     registered_players = parse_players(all_data)

@@ -7,6 +7,7 @@ import streamlit as st
 
 JST = ZoneInfo("Asia/Tokyo")
 UNSELECTED_SESSION_LABEL = "— 対局日を選択してください —"
+UNSELECTED_TABLE_LABEL = "— 卓を選択してください —"
 
 
 def _safe_key(text: str) -> str:
@@ -56,6 +57,7 @@ def _build_current_win_summary(
     selected: dict[str, int],
     special_yaku: list[str],
     score_summary_fn,
+    table_name: str | None = None,
 ) -> str:
     p_txt = player or "未選択"
     if win_type == "ツモ":
@@ -63,6 +65,7 @@ def _build_current_win_summary(
     else:
         method_txt = f"{hand_type}・ロン（放銃:{loser or '未選択'}）"
 
+    t_prefix = f"【{table_name}】" if table_name else ""
     yaku_txt = _format_selected_yaku_summary(selected, special_yaku)
     fu_han_txt = (
         f"{int(han)}翻 / {int(fu)}符"
@@ -78,14 +81,13 @@ def _build_current_win_summary(
             score_txt = ""
 
     return (
-        f"**和了者:** {p_txt}（{method_txt}） **{fu_han_txt}**{score_txt}\n\n"
+        f"**{t_prefix}和了者:** {p_txt}（{method_txt}） **{fu_han_txt}**{score_txt}\n\n"
         f"**役:** {yaku_txt}"
     )
 
 
 def render_win_page(ctx: dict):
     active_book = ctx["active_book"]
-    today_str = ctx["today_str"]
     sessions = ctx["sessions"]
     default_session_label = ctx["default_session_label"]
     unselected_label = ctx.get(
@@ -106,6 +108,7 @@ def render_win_page(ctx: dict):
     delete_win = ctx["delete_win"]
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
+    get_table_assignments_fn = ctx.get("get_session_table_assignments")
 
     st.header("和了登録")
 
@@ -132,7 +135,11 @@ def render_win_page(ctx: dict):
 
     if keep_unselected:
         cur_win_sel = st.session_state.get("win_session_select")
-        if cur_win_sel and cur_win_sel != unselected_label and cur_win_sel in session_options:
+        if (
+            cur_win_sel
+            and cur_win_sel != unselected_label
+            and cur_win_sel in session_options
+        ):
             st.session_state["win_session_keep_unselected"] = False
             win_idx = session_options.index(cur_win_sel)
         else:
@@ -180,6 +187,32 @@ def render_win_page(ctx: dict):
         else session_map.get(selected_session_label)
     )
 
+    table_assignments = (
+        get_table_assignments_fn(all_data, session_id)
+        if (session_id is not None and callable(get_table_assignments_fn))
+        else {}
+    )
+
+    selected_win_table: str | None = None
+    if table_assignments:
+        t_names = list(table_assignments.keys())
+        win_table_options = [
+            UNSELECTED_TABLE_LABEL,
+            "全卓",
+        ] + t_names
+        picked_win_table = st.selectbox(
+            "卓を選択（A卓・B卓…）",
+            win_table_options,
+            key=f"win_table_select_{session_id}",
+        )
+        if not picked_win_table or picked_win_table == UNSELECTED_TABLE_LABEL:
+            st.caption(
+                "現在、卓は未選択状態です。「A卓」「B卓」などから和了があった卓を選択してください。"
+            )
+            st.stop()
+        if picked_win_table != "全卓":
+            selected_win_table = picked_win_table
+
     session_members = (
         parse_session_players(all_data, session_id)
         if session_id is not None
@@ -198,14 +231,21 @@ def render_win_page(ctx: dict):
         except Exception:
             recent_game_players = []
 
+    table_members = (
+        table_assignments.get(selected_win_table, [])
+        if selected_win_table
+        else []
+    )
+
     candidate_players: list[str] = []
-    for p in recent_game_players + session_members + players:
+    for p in table_members + recent_game_players + session_members + players:
         p_str = str(p).strip()
         if p_str and p_str in players and p_str not in candidate_players:
             candidate_players.append(p_str)
 
     candidate_sig = (
         str(session_id),
+        str(selected_win_table or "ALL"),
         tuple(candidate_players[:6]),
         tuple(players),
     )
@@ -221,7 +261,11 @@ def render_win_page(ctx: dict):
     )
 
     st.subheader("1. 和了した人")
-    quick_winners = candidate_players[:4]
+    quick_winners = (
+        list(table_members)
+        if table_members and len(table_members) <= 6
+        else candidate_players[:4]
+    )
     other_winners = [p for p in players if p not in quick_winners]
 
     if quick_winners:
@@ -288,7 +332,11 @@ def render_win_page(ctx: dict):
     if win_type == "ロン":
         st.markdown("**放銃した人（ロン対象）**")
         loser_candidates = [p for p in candidate_players if p != win_player]
-        quick_losers = loser_candidates[:4]
+        quick_losers = (
+            [p for p in table_members if p != win_player][:6]
+            if table_members
+            else loser_candidates[:4]
+        )
         other_losers = [
             p
             for p in players
@@ -518,6 +566,7 @@ def render_win_page(ctx: dict):
         selected=selected,
         special_yaku=special_yaku,
         score_summary_fn=calculate_mahjong_score_summary,
+        table_name=selected_win_table,
     )
     st.markdown(preview_md)
 
@@ -579,7 +628,15 @@ def render_win_page(ctx: dict):
                         else (w_t or "ツモ")
                     )
                     meta_s = " / ".join(
-                        [x for x in [f"{h_n}翻" if h_n else "", f"{f_n}符" if f_n else "", y_txt] if x]
+                        [
+                            x
+                            for x in [
+                                f"{h_n}翻" if h_n else "",
+                                f"{f_n}符" if f_n else "",
+                                y_txt,
+                            ]
+                            if x
+                        ]
                     )
                     r_col1, r_col2 = st.columns([4, 1])
                     with r_col1:

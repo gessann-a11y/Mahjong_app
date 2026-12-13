@@ -4,6 +4,7 @@ import pandas as pd
 import streamlit as st
 
 UNSELECTED_SESSION_LABEL = "— 対局日を選択してください —"
+UNSELECTED_TABLE_LABEL = "— 卓を選択してください —"
 
 
 def _safe_key(text: str) -> str:
@@ -569,6 +570,111 @@ def render_player_page(ctx: dict):
         st.caption("まだプレイヤーが登録されていません。")
 
 
+def _render_multi_table_editor(
+    session_id: int,
+    members: list[str],
+    table_assignments: dict[str, list[str]],
+    get_next_table_name_fn,
+) -> dict[str, list[str]]:
+    st.markdown("**卓分け設定（A卓・B卓…）**")
+    st.caption(
+        "参加者が5人以上のため、卓ごとのメンバーを分けられます。途中の卓替え・メンバー入れ替えもここから更新できます。"
+    )
+
+    extra_tables_key = f"extra_tables_{session_id}"
+    extra_tables: list[str] = list(
+        st.session_state.get(extra_tables_key, [])
+    )
+
+    base_names = ["A卓", "B卓"]
+    for t_key in table_assignments.keys():
+        if t_key not in base_names and t_key not in extra_tables:
+            extra_tables.append(t_key)
+
+    add_col, reset_col = st.columns([1.8, 1.2])
+    with add_col:
+        if st.button(
+            "＋ 卓を追加（C卓〜）",
+            key=f"add_table_btn_{session_id}",
+            width="stretch",
+        ):
+            next_t = (
+                get_next_table_name_fn(base_names + extra_tables)
+                if callable(get_next_table_name_fn)
+                else f"{len(base_names) + len(extra_tables) + 1}卓"
+            )
+            extra_tables.append(next_t)
+            st.session_state[extra_tables_key] = extra_tables
+            st.rerun()
+    with reset_col:
+        if st.button(
+            "4人ずつ自動振り分け",
+            key=f"auto_split_tables_btn_{session_id}",
+            width="stretch",
+        ):
+            active_names = base_names + extra_tables
+            auto_map: dict[str, list[str]] = {t: [] for t in active_names}
+            for idx, m_name in enumerate(members):
+                t_idx = min(idx // 4, len(active_names) - 1)
+                auto_map[active_names[t_idx]].append(m_name)
+            for t_name in active_names:
+                st.session_state[
+                    f"table_assign_{session_id}_{_safe_key(t_name)}"
+                ] = auto_map[t_name]
+            st.rerun()
+
+    active_table_names = base_names + extra_tables
+    updated_map: dict[str, list[str]] = {}
+    seen_in_tables: dict[str, list[str]] = {}
+
+    for t_name in active_table_names:
+        widget_key = f"table_assign_{session_id}_{_safe_key(t_name)}"
+        default_vals = [
+            m for m in table_assignments.get(t_name, []) if m in members
+        ]
+        if widget_key not in st.session_state:
+            st.session_state[widget_key] = default_vals
+        else:
+            st.session_state[widget_key] = [
+                m for m in st.session_state[widget_key] if m in members
+            ]
+
+        chosen = st.multiselect(
+            f"{t_name} の参加者",
+            members,
+            key=widget_key,
+        )
+        updated_map[t_name] = chosen
+        for m_name in chosen:
+            seen_in_tables.setdefault(m_name, []).append(t_name)
+
+        if len(chosen) < 4:
+            st.caption(
+                f"{t_name}: {len(chosen)} 人選択中（半荘登録は4人以上推奨）"
+            )
+        elif len(chosen) > 4:
+            st.caption(
+                f"{t_name}: {len(chosen)} 人選択中（半荘登録で4人を選んで打ちます）"
+            )
+        else:
+            st.caption(f"{t_name}: 4人確定")
+
+    dup_players = {
+        m: t_list for m, t_list in seen_in_tables.items() if len(t_list) > 1
+    }
+    if dup_players:
+        dup_msg = "、".join(
+            f"{m}（{'・'.join(t_list)}）" for m, t_list in dup_players.items()
+        )
+        st.warning(f"複数卓に重複して入っているプレイヤーがいます: {dup_msg}")
+
+    unassigned = [m for m in members if m not in seen_in_tables]
+    if unassigned:
+        st.caption(f"未割り当て参加者: {'、'.join(unassigned)}")
+
+    return updated_map
+
+
 def render_session_page(ctx: dict):
     active_book = ctx["active_book"]
     today_str = ctx["today_str"]
@@ -583,6 +689,9 @@ def render_session_page(ctx: dict):
     parse_session_players = ctx["parse_session_players"]
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
+    get_next_table_name_fn = ctx.get("get_next_table_name")
+    get_table_assignments_fn = ctx.get("get_session_table_assignments")
+    set_table_assignments_fn = ctx.get("set_session_table_assignments")
 
     st.header("対局日管理")
 
@@ -684,9 +793,25 @@ def render_session_page(ctx: dict):
                     st.caption(
                         f"現在 {len(members)} 人選択中（半荘登録には4人以上必要です）"
                     )
-                elif len(members) > 4:
+                elif len(members) == 4:
+                    st.caption("現在 4 人選択中（通常1卓で進行できます）")
+                else:
                     st.caption(
-                        f"現在 {len(members)} 人選択中（半荘登録画面で卓ごとの4人を選べます）"
+                        f"現在 {len(members)} 人選択中（A卓・B卓など卓分けが可能です）"
+                    )
+
+                updated_tables: dict[str, list[str]] = {}
+                if len(members) >= 5:
+                    existing_tables = (
+                        get_table_assignments_fn(all_data, session_id)
+                        if callable(get_table_assignments_fn)
+                        else {}
+                    )
+                    updated_tables = _render_multi_table_editor(
+                        session_id=session_id,
+                        members=members,
+                        table_assignments=existing_tables,
+                        get_next_table_name_fn=get_next_table_name_fn,
                     )
 
                 if st.button(
@@ -695,13 +820,27 @@ def render_session_page(ctx: dict):
                     add_session_players(
                         session_id, members, book_target=active_book
                     )
-                    st.session_state.pop(f"table_players_{session_id}", None)
-                    st.session_state.pop(f"applied_table_{session_id}", None)
+                    if callable(set_table_assignments_fn):
+                        if len(members) >= 5 and updated_tables:
+                            set_table_assignments_fn(
+                                session_id, updated_tables
+                            )
+                        else:
+                            set_table_assignments_fn(session_id, {})
+
+                    for k_del in list(st.session_state.keys()):
+                        if k_del.startswith(
+                            f"table_players_{session_id}"
+                        ) or k_del.startswith(f"applied_table_{session_id}"):
+                            st.session_state.pop(k_del, None)
                     try:
                         clear_all_caches()
                     except Exception:
                         pass
-                    set_flash("success", "参加者を保存しました")
+                    set_flash(
+                        "success",
+                        "参加者と卓割り当てをスプレッドシートに保存しました",
+                    )
                     st.rerun()
     else:
         st.caption("対局日がまだありません。上のボタンから作成してください。")
@@ -731,6 +870,9 @@ def render_game_page(ctx: dict):
     parse_games = ctx["parse_games"]
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
+    get_table_assignments_fn = ctx.get("get_session_table_assignments")
+    bind_game_to_table_fn = ctx.get("bind_game_to_table")
+    get_game_table_map_fn = ctx.get("get_game_table_map")
 
     if st.session_state.pop("end_day_game_reset_flag", False):
         game_prefixes = (
@@ -747,6 +889,8 @@ def render_game_page(ctx: dict):
             "tie_order_",
             "auto_last_",
             "del_game_select_",
+            "hanchou_table_select_",
+            "roster_sig_",
         )
         for k in list(st.session_state.keys()):
             if any(k.startswith(pfx) for pfx in game_prefixes):
@@ -843,16 +987,58 @@ def render_game_page(ctx: dict):
 
     session_members = parse_session_players(all_data, session_id)
     all_registered = parse_players(all_data)
-    pool = session_members if session_members else all_registered
+    base_pool = session_members if session_members else all_registered
+
+    table_assignments = (
+        get_table_assignments_fn(all_data, session_id)
+        if callable(get_table_assignments_fn)
+        else {}
+    )
+    active_table_name: str | None = None
+
+    if table_assignments:
+        t_names = list(table_assignments.keys())
+        t_choices = [UNSELECTED_TABLE_LABEL] + t_names
+        t_sel = st.selectbox(
+            "卓を選択（A卓・B卓…）",
+            t_choices,
+            key=f"hanchou_table_select_{session_id}",
+        )
+        if not t_sel or t_sel == UNSELECTED_TABLE_LABEL:
+            st.caption(
+                "現在、卓は未選択状態です。「A卓」「B卓」などから打つ卓を選んでください。"
+            )
+            st.stop()
+        active_table_name = t_sel
+        pool = [
+            m
+            for m in table_assignments.get(active_table_name, [])
+            if m in all_registered
+        ] or base_pool
+    else:
+        pool = base_pool
 
     if len(pool) < 4:
         st.warning("「対局日管理」で参加者を4人以上登録してください")
         st.stop()
 
-    table_key = f"table_players_{session_id}"
-    last_applied_key = f"applied_table_{session_id}"
-    reset_scores_flag_key = f"reset_scores_{session_id}"
-    saving_game_key = f"saving_game_{session_id}"
+    scope_tag = (
+        f"{session_id}__table__{_safe_key(active_table_name)}"
+        if active_table_name
+        else f"{session_id}"
+    )
+    table_key = f"table_players_{scope_tag}"
+    last_applied_key = f"applied_table_{scope_tag}"
+    reset_scores_flag_key = f"reset_scores_{scope_tag}"
+    saving_game_key = f"saving_game_{scope_tag}"
+    roster_sig_key = f"roster_sig_{scope_tag}"
+
+    current_roster_sig = tuple(pool)
+    if st.session_state.get(roster_sig_key) != current_roster_sig:
+        st.session_state[roster_sig_key] = current_roster_sig
+        st.session_state.pop(table_key, None)
+        st.session_state[last_applied_key] = None
+        st.session_state[reset_scores_flag_key] = True
 
     if len(pool) == 4:
         st.session_state[table_key] = list(pool)
@@ -870,7 +1056,7 @@ def render_game_page(ctx: dict):
             "打つ4人を選択（4人）",
             pool,
             max_selections=4,
-            key=f"pick_four_{session_id}",
+            key=f"pick_four_{scope_tag}",
         )
         if len(chosen_four) == 4:
             if st.button(
@@ -890,12 +1076,13 @@ def render_game_page(ctx: dict):
         players
     ):
         for p in players:
-            st.session_state[f"score_100_{session_id}_{p}"] = 250
+            st.session_state[f"score_100_{scope_tag}_{p}"] = 250
         st.session_state[last_applied_key] = tuple(players)
 
     top_info_col, top_btn_col, reset_btn_col = st.columns([3, 1, 1])
     with top_info_col:
-        st.markdown(f"**現在の卓（4人）：** {' ／ '.join(players)}")
+        卓prefix = f"【{active_table_name}】" if active_table_name else ""
+        st.markdown(f"**{卓prefix}現在の卓（4人）：** {' ／ '.join(players)}")
     with top_btn_col:
         if len(pool) > 4:
             if st.button("4人変更", width="stretch"):
@@ -914,11 +1101,11 @@ def render_game_page(ctx: dict):
     auto_last = st.checkbox(
         "最後の1人を合計1000になるよう自動計算する",
         value=True,
-        key=f"auto_last_{session_id}",
+        key=f"auto_last_{scope_tag}",
     )
 
     for p in players:
-        key = f"score_100_{session_id}_{p}"
+        key = f"score_100_{scope_tag}_{p}"
         if key not in st.session_state:
             st.session_state[key] = 250
 
@@ -937,7 +1124,7 @@ def render_game_page(ctx: dict):
                     min_value=-200,
                     max_value=2000,
                     step=1,
-                    key=f"score_100_{session_id}_{p}",
+                    key=f"score_100_{scope_tag}_{p}",
                 )
                 scores_100[p] = int(val)
 
@@ -951,7 +1138,7 @@ def render_game_page(ctx: dict):
                 value=rem_100,
                 step=1,
                 disabled=True,
-                key=f"score_100_auto_disp_{session_id}_{last_one}",
+                key=f"score_100_auto_disp_{scope_tag}_{last_one}",
             )
 
         if rem_100 < -100 or rem_100 > 1200:
@@ -966,7 +1153,7 @@ def render_game_page(ctx: dict):
                     min_value=-200,
                     max_value=2000,
                     step=1,
-                    key=f"score_100_{session_id}_{p}",
+                    key=f"score_100_{scope_tag}_{p}",
                 )
                 scores_100[p] = int(val)
 
@@ -993,13 +1180,13 @@ def render_game_page(ctx: dict):
             attacker = st.selectbox(
                 "飛ばしたプレイヤー",
                 candidates_attacker,
-                key=f"tobi_attacker_{session_id}",
+                key=f"tobi_attacker_{scope_tag}",
             )
             no_award_players = st.multiselect(
                 "飛び賞がつかない箱下（ノーテン飛びなど）",
                 tobi_players,
                 default=[],
-                key=f"tobi_no_award_{session_id}",
+                key=f"tobi_no_award_{scope_tag}",
                 help="ノーテンで飛んだ場合など、飛ばした側に飛び賞が入らない箱下を選択してください。",
             )
             tobi_awarded_count = sum(
@@ -1025,7 +1212,7 @@ def render_game_page(ctx: dict):
                 f"{s:,}点の順位（上から順）",
                 members,
                 default=members,
-                key=f"tie_order_{session_id}_{s}",
+                key=f"tie_order_{scope_tag}_{s}",
             )
             ordered_group = chosen_order + [
                 m for m in members if m not in chosen_order
@@ -1048,7 +1235,7 @@ def render_game_page(ctx: dict):
         manual_pt_mode = st.checkbox(
             "ptを手入力で修正する",
             value=False,
-            key=f"pt_manual_mode_{session_id}",
+            key=f"pt_manual_mode_{scope_tag}",
         )
 
         if manual_pt_mode:
@@ -1058,7 +1245,7 @@ def render_game_page(ctx: dict):
             for idx, r in enumerate(computed_results):
                 p_name = r["player"]
                 auto_pt = int(r["point"])
-                ov_key = f"pt_override_{session_id}_{p_name}"
+                ov_key = f"pt_override_{scope_tag}_{p_name}"
                 if ov_key not in st.session_state:
                     st.session_state[ov_key] = auto_pt
                 with m_cols[idx % 2]:
@@ -1138,6 +1325,10 @@ def render_game_page(ctx: dict):
                     )
 
                 round_label_num = str(round_no)
+                if callable(bind_game_to_table_fn) and active_table_name:
+                    bind_game_to_table_fn(
+                        session_id, game_id, active_table_name
+                    )
 
                 if callable(run_with_retry):
                     run_with_retry(
@@ -1158,6 +1349,7 @@ def render_game_page(ctx: dict):
                             "kind": "game",
                             "book_target": active_book,
                             "session_id": session_id,
+                            "table_name": active_table_name,
                             "results": results,
                         }
                     )
@@ -1170,15 +1362,16 @@ def render_game_page(ctx: dict):
             st.session_state[saving_game_key] = False
             st.session_state[reset_scores_flag_key] = True
             for p_name in players:
-                st.session_state.pop(f"pt_override_{session_id}_{p_name}", None)
+                st.session_state.pop(f"pt_override_{scope_tag}_{p_name}", None)
             if wrote_ok:
                 try:
                     clear_all_caches()
                 except Exception:
                     pass
+                卓txt = f"（{active_table_name}）" if active_table_name else ""
                 set_flash(
                     "success",
-                    f"{round_label_num}回戦をスプレッドシートに記録しました！",
+                    f"{卓txt}{round_label_num}回戦をスプレッドシートに記録しました！",
                 )
                 st.rerun()
 
@@ -1217,15 +1410,44 @@ def render_game_page(ctx: dict):
     st.subheader("成績表")
 
     try:
+        g_table_map = (
+            get_game_table_map_fn(all_data, session_id)
+            if callable(get_game_table_map_fn)
+            else {}
+        )
+        games_list = parse_games(all_data, session_id)
+        if active_table_name and g_table_map:
+            allowed_gids = {
+                str(gid)
+                for gid, _ in games_list
+                if g_table_map.get(str(gid)) == active_table_name
+            }
+            game_order_map = {
+                str(r_no): f"{active_table_name} {r_no}回戦"
+                for gid, r_no in games_list
+                if str(gid) in allowed_gids
+            }
+        else:
+            game_order_map = {}
+
         rows = parse_session_results(all_data, session_id)
         if rows:
             df = pd.DataFrame(rows, columns=["回戦", "プレイヤー", "pt"])
-            table = df.pivot(
-                index="回戦", columns="プレイヤー", values="pt"
-            ).fillna(0)
-            table = table.astype(int)
-            table.loc["合計"] = table.sum()
-            st.dataframe(table, width="stretch")
+            if game_order_map:
+                df = (
+                    df[df["回戦"].astype(str).isin(game_order_map.keys())]
+                    .copy()
+                )
+                df["回戦"] = df["回戦"].astype(str).map(game_order_map)
+            if not df.empty:
+                table = df.pivot(
+                    index="回戦", columns="プレイヤー", values="pt"
+                ).fillna(0)
+                table = table.astype(int)
+                table.loc["合計"] = table.sum()
+                st.dataframe(table, width="stretch")
+            else:
+                st.caption("この卓の半荘結果はまだありません。")
         else:
             st.caption("まだ半荘結果がありません。")
 
@@ -1245,7 +1467,20 @@ def render_game_page(ctx: dict):
     try:
         games = parse_games(all_data, session_id)
         if games:
-            game_dict = {f"{round_no}回戦": gid for gid, round_no in games}
+            g_table_map = (
+                get_game_table_map_fn(all_data, session_id)
+                if callable(get_game_table_map_fn)
+                else {}
+            )
+            game_dict = {}
+            for gid, round_no in games:
+                t_lbl = g_table_map.get(str(gid), "")
+                disp = (
+                    f"[{t_lbl}] {round_no}回戦"
+                    if t_lbl
+                    else f"{round_no}回戦"
+                )
+                game_dict[disp] = gid
             target = st.selectbox(
                 "削除する半荘",
                 list(game_dict.keys()),
