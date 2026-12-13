@@ -139,6 +139,13 @@ QUICK_YAKU_CANDIDATES = [
 ]
 
 
+def _has_valid_point_rows(rows: object, expected_len: int) -> bool:
+    if not isinstance(rows, list) or len(rows) != expected_len:
+        return False
+    required = {"player", "score", "rank", "point"}
+    return all(isinstance(item, dict) and required.issubset(item.keys()) for item in rows)
+
+
 def round_goshu_rokunyuu(val_1000_unit: float) -> int:
     tenths = int(round(float(val_1000_unit) * 10.0))
     sign = 1 if tenths >= 0 else -1
@@ -167,12 +174,12 @@ def calc_points(
             attacker,
             tobi_awarded_count=tobi_awarded_count,
         )
-        if isinstance(raw_rows, list) and len(raw_rows) == len(scores):
+        if _has_valid_point_rows(raw_rows, len(scores)):
             return raw_rows
     except TypeError:
         try:
             raw_rows = _db_calc_points(scores, rank_order, attacker)
-            if isinstance(raw_rows, list) and len(raw_rows) == len(scores):
+            if _has_valid_point_rows(raw_rows, len(scores)):
                 return raw_rows
         except Exception:
             pass
@@ -197,7 +204,7 @@ def calc_points(
             continue
         rounded_sc = round_score_to_1000(sc)
         base_pt = (rounded_sc - rounded_return) // 1000
-        pt = int(base_pt) + uma_list[idx - 1]
+        pt = int(base_pt) + uma_list[min(idx - 1, len(uma_list) - 1)]
         total_other += pt
         rows_out.append(
             {
@@ -290,8 +297,9 @@ def get_session_table_assignments(
         state_map[sid_str] = grouped_from_all
         return grouped_from_all
 
+    current_book = st.session_state.get("active_spreadsheet", active_book)
     try:
-        sheet_loaded = load_session_tables_from_sheet(active_book, session_id)
+        sheet_loaded = load_session_tables_from_sheet(current_book, session_id)
         if sheet_loaded:
             state_map[sid_str] = sheet_loaded
             return sheet_loaded
@@ -336,8 +344,9 @@ def set_session_table_assignments(
         normalized[t_clean] = uniq
 
     state_map[sid_str] = normalized
+    current_book = st.session_state.get("active_spreadsheet", active_book)
     try:
-        save_session_tables_to_sheet(active_book, session_id, normalized)
+        save_session_tables_to_sheet(current_book, session_id, normalized)
     except Exception:
         pass
 
@@ -355,8 +364,9 @@ def bind_game_to_table(
 
     game_map = st.session_state.setdefault("game_table_map", {})
     game_map.setdefault(sid_str, {})[gid_str] = t_clean
+    current_book = st.session_state.get("active_spreadsheet", active_book)
     try:
-        save_game_table_to_sheet(active_book, gid_str, t_clean)
+        save_game_table_to_sheet(current_book, gid_str, t_clean)
     except Exception:
         pass
 
@@ -523,16 +533,17 @@ def enqueue_failed_write(item: dict):
 
 
 def retry_queued_writes() -> tuple[int, int]:
-    queue = st.session_state.get("pending_write_queue", [])
+    queue = list(st.session_state.get("pending_write_queue", []))
     if not queue:
         return 0, 0
 
     succeeded = 0
     remaining: list[dict] = []
+    default_current_book = st.session_state.get("active_spreadsheet", active_book)
 
     for entry in queue:
         kind = entry.get("kind")
-        book = entry.get("book_target") or active_book
+        book = entry.get("book_target") or default_current_book
         try:
             if kind == "game":
                 sid = entry["session_id"]
@@ -919,7 +930,7 @@ def compute_form_streaks_and_mvp(
     mvp_player = None
     mvp_pt = 0.0
     mvp_firsts = 0
-    if month_pt_map and any(
+    if players and month_pt_map and any(
         v != 0.0 or month_first_map[k] > 0 for k, v in month_pt_map.items()
     ):
         mvp_player = max(
@@ -1246,13 +1257,13 @@ if st.session_state.pop("end_day_reset_requested", False):
 
     st.session_state["end_day_game_reset_flag"] = True
     _clear_all_session_selectors_for_new_day()
-    for sid_item, _ in parse_sessions(
-        st.session_state.get("last_good_all_data", {}).get(
-            st.session_state.get("active_spreadsheet", DEFAULT_BOOK_NAME), {}
-        )
-    ):
-        st.session_state[f"cleared_session_members_{sid_item}"] = True
-        st.session_state[f"session_members_{sid_item}"] = []
+    cached_book_data = st.session_state.get("last_good_all_data", {}).get(
+        st.session_state.get("active_spreadsheet", DEFAULT_BOOK_NAME), {}
+    )
+    if isinstance(cached_book_data, dict):
+        for sid_item, _ in parse_sessions(cached_book_data):
+            st.session_state[f"cleared_session_members_{sid_item}"] = True
+            st.session_state[f"session_members_{sid_item}"] = []
 
     if st.session_state.pop("new_day_rollover_triggered", False):
         set_flash(
