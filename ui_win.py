@@ -57,7 +57,6 @@ def _build_current_win_summary(
     selected: dict[str, int],
     special_yaku: list[str],
     score_summary_fn,
-    table_name: str | None = None,
 ) -> str:
     p_txt = player or "未選択"
     if win_type == "ツモ":
@@ -65,7 +64,6 @@ def _build_current_win_summary(
     else:
         method_txt = f"{hand_type}・ロン（放銃:{loser or '未選択'}）"
 
-    t_prefix = f"【{table_name}】" if table_name else ""
     yaku_txt = _format_selected_yaku_summary(selected, special_yaku)
     fu_han_txt = (
         f"{int(han)}翻 / {int(fu)}符"
@@ -81,13 +79,14 @@ def _build_current_win_summary(
             score_txt = ""
 
     return (
-        f"**{t_prefix}和了者:** {p_txt}（{method_txt}） **{fu_han_txt}**{score_txt}\n\n"
+        f"**和了者:** {p_txt}（{method_txt}） **{fu_han_txt}**{score_txt}\n\n"
         f"**役:** {yaku_txt}"
     )
 
 
 def render_win_page(ctx: dict):
     active_book = ctx["active_book"]
+    today_str = ctx["today_str"]
     sessions = ctx["sessions"]
     default_session_label = ctx["default_session_label"]
     unselected_label = ctx.get(
@@ -257,11 +256,7 @@ def render_win_page(ctx: dict):
     )
 
     st.subheader("1. 和了した人")
-    quick_winners = (
-        list(table_members)
-        if table_members and len(table_members) <= 6
-        else candidate_players[:4]
-    )
+    quick_winners = candidate_players[:4]
     other_winners = [p for p in players if p not in quick_winners]
 
     if quick_winners:
@@ -328,11 +323,7 @@ def render_win_page(ctx: dict):
     if win_type == "ロン":
         st.markdown("**放銃した人（ロン対象）**")
         loser_candidates = [p for p in candidate_players if p != win_player]
-        quick_losers = (
-            [p for p in table_members if p != win_player][:6]
-            if table_members
-            else loser_candidates[:4]
-        )
+        quick_losers = loser_candidates[:4]
         other_losers = [
             p
             for p in players
@@ -562,7 +553,6 @@ def render_win_page(ctx: dict):
         selected=selected,
         special_yaku=special_yaku,
         score_summary_fn=calculate_mahjong_score_summary,
-        table_name=selected_win_table,
     )
     st.markdown(preview_md)
 
