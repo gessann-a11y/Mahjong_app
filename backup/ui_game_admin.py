@@ -1226,7 +1226,7 @@ def render_game_page(ctx: dict):
         players
     ):
         for p in players:
-            st.session_state[f"score_100_{scope_tag}_{p}"] = 250
+            st.session_state[f"score_100_{scope_tag}_{p}"] = None
         st.session_state[last_applied_key] = tuple(players)
 
     top_info_col, top_btn_col, reset_btn_col = st.columns([3, 1, 1])
@@ -1240,7 +1240,7 @@ def render_game_page(ctx: dict):
                 st.session_state[last_applied_key] = None
                 st.rerun()
     with reset_btn_col:
-        if st.button("250に戻す", width="stretch"):
+        if st.button("空欄に戻す", width="stretch"):
             st.session_state[reset_scores_flag_key] = True
             st.rerun()
 
@@ -1257,7 +1257,7 @@ def render_game_page(ctx: dict):
     for p in players:
         key = f"score_100_{scope_tag}_{p}"
         if key not in st.session_state:
-            st.session_state[key] = 250
+            st.session_state[key] = None
 
     # 2行×2列（2x2）で確実に配置
     scores_100: dict[str, int] = {}
@@ -1285,9 +1285,11 @@ def render_game_page(ctx: dict):
                     min_value=-200,
                     max_value=2000,
                     step=1,
+                    value=None,
+                    placeholder="空欄",
                     key=f"score_100_{scope_tag}_{p}",
                 )
-                scores_100[p] = int(val)
+                scores_100[p] = int(val) if val is not None else 0
 
         rem_100 = int(1000 - sum(scores_100.values()))
         scores_100[last_one] = rem_100
@@ -1314,9 +1316,11 @@ def render_game_page(ctx: dict):
                     min_value=-200,
                     max_value=2000,
                     step=1,
+                    value=None,
+                    placeholder="空欄",
                     key=f"score_100_{scope_tag}_{p}",
                 )
-                scores_100[p] = int(val)
+                scores_100[p] = int(val) if val is not None else 0
 
     scores = {p: int(v) * 100 for p, v in scores_100.items()}
     total_100 = sum(scores_100.values())
