@@ -32,6 +32,72 @@ NAKI_DISABLED_YAKU = set(RIICHI_PRIORITY_ORDER) | TSUMO_YAKU_NAMES | {
     "チートイツ",
 }
 
+YAKU_ALIAS_TO_CANONICAL = {
+    "立直": "リーチ",
+    "ダブリー": "ダブルリーチ",
+    "ダブル立直": "ダブルリーチ",
+    "プンリー": "オープンリーチ",
+    "門前清自摸和": "ツモ",
+    "平和": "ピンフ",
+    "イーペーコー": "一盃口",
+    "リャンペーコー": "二盃口",
+    "チートイツ": "七対子",
+    "混一色": "ホンイツ",
+    "清一色": "チンイツ",
+}
+
+# グレーアウトするのは「リーチ系」と「七対子系」のみ（状態固定は別途適用）
+LOCKED_CONFLICT_GROUPS: list[set[str]] = [
+    {"リーチ", "ダブルリーチ", "オープンリーチ"},
+    {"七対子", "ピンフ"},
+    {"七対子", "一盃口"},
+    {"七対子", "二盃口"},
+]
+
+# グレーアウトせず警告表示にとどめるペア
+SOFT_CONFLICT_PAIRS: list[tuple[set[str], set[str], str]] = [
+    (
+        {"タンヤオ"},
+        {"チャンタ", "純チャン", "混老頭"},
+        "タンヤオと么九・字牌系（チャンタ／純チャン／混老頭）が同時選択されています",
+    ),
+    (
+        {"一気通貫"},
+        {"三色同順"},
+        "一気通貫と三色同順が同時選択されています",
+    ),
+    (
+        {"ピンフ"},
+        {"トイトイ"},
+        "ピンフとトイトイが同時選択されています",
+    ),
+    (
+        {"ホンイツ"},
+        {"チンイツ"},
+        "ホンイツとチンイツが同時選択されています",
+    ),
+    (
+        {"大三元"},
+        {"小三元"},
+        "大三元と小三元が同時選択されています",
+    ),
+    (
+        {"大四喜"},
+        {"小四喜", "字一色"},
+        "大四喜と小四喜／字一色が同時選択されています",
+    ),
+    (
+        {"四暗刻"},
+        {"三暗刻"},
+        "四暗刻と三暗刻が同時選択されています",
+    ),
+    (
+        {"四槓子"},
+        {"三槓子"},
+        "四槓子と三槓子が同時選択されています",
+    ),
+]
+
 # 1列目（1ハン役）：嶺上開花・槍槓は一番左の一番下へ
 HAN1_TOP_ORDER = [
     "リーチ",
@@ -84,6 +150,13 @@ UNSELECTED_TABLE_LABEL = "— 卓を選択してください —"
 UNLINKED_SESSION_LABEL = "対局に紐付けずに記録"
 
 
+def _canonical_yaku_name(name: str) -> str:
+    clean = str(name or "").strip()
+    if clean in DORA_ALIAS_NAMES:
+        return "ドラ"
+    return YAKU_ALIAS_TO_CANONICAL.get(clean, clean)
+
+
 def _extract_row_han(row: pd.Series, hand_type: str) -> int | None:
     candidates = (
         ["鳴き", "食い下がり", "門前", "翻", "翻数"]
@@ -125,17 +198,77 @@ def _dedupe_preserve_order(items: list[str]) -> list[str]:
     return result
 
 
+def _collect_currently_checked_canonicals(session_state) -> set[str]:
+    checked: set[str] = set()
+    for k, v in session_state.items():
+        if not v:
+            continue
+        if k.startswith("quick_chk_"):
+            raw = k.removeprefix("quick_chk_")
+            checked.add(_canonical_yaku_name(raw))
+        elif k.startswith("yaku_chk_"):
+            parts = k.removeprefix("yaku_chk_").split("_", 1)
+            raw = parts[1] if len(parts) == 2 else parts[0]
+            checked.add(_canonical_yaku_name(raw))
+    return checked
+
+
+def _build_disabled_canonical_set(
+    hand_type: str,
+    win_type: str,
+    checked_canonicals: set[str],
+) -> set[str]:
+    disabled: set[str] = set()
+
+    # 1. 状態固定（ロン時のツモ・鳴き時の門前限定役）
+    if win_type == "ロン":
+        disabled |= {_canonical_yaku_name(n) for n in TSUMO_YAKU_NAMES}
+    if hand_type == "鳴き":
+        disabled |= {_canonical_yaku_name(n) for n in NAKI_DISABLED_YAKU}
+
+    # 2. リーチ系・七対子系のみグレーアウト
+    for group in LOCKED_CONFLICT_GROUPS:
+        canon_group = {_canonical_yaku_name(n) for n in group}
+        if checked_canonicals & canon_group:
+            disabled |= canon_group
+
+    # 選択済みの役は解除できるようにグレーアウトしない
+    disabled -= checked_canonicals
+    return disabled
+
+
+def _collect_conflict_warnings(selected_keys: set[str]) -> list[str]:
+    canon_selected = {_canonical_yaku_name(k) for k in selected_keys if k}
+    warnings: list[str] = []
+
+    for left, right, msg in SOFT_CONFLICT_PAIRS:
+        left_c = {_canonical_yaku_name(x) for x in left}
+        right_c = {_canonical_yaku_name(x) for x in right}
+        if (canon_selected & left_c) and (canon_selected & right_c):
+            warnings.append(msg)
+
+    if "国士無双" in canon_selected and len(canon_selected - {"国士無双", "ドラ"}) > 0:
+        warnings.append("国士無双と通常役が同時選択されています")
+
+    return warnings
+
+
 def _is_disabled_for_selection(
     raw_name: str,
     norm_name: str,
     hand_type: str,
     win_type: str,
+    disabled_canonicals: set[str] | None = None,
 ) -> bool:
     names = {str(raw_name).strip(), str(norm_name).strip()}
     if win_type == "ロン" and (names & TSUMO_YAKU_NAMES):
         return True
     if hand_type == "鳴き" and (names & NAKI_DISABLED_YAKU):
         return True
+    if disabled_canonicals:
+        canon_names = {_canonical_yaku_name(n) for n in names}
+        if canon_names & disabled_canonicals:
+            return True
     return False
 
 
@@ -221,10 +354,13 @@ def _render_yaku_checkbox(
     special_yaku,
     selected: dict[str, int],
     key_prefix: str = "quick",
+    disabled_canonicals: set[str] | None = None,
 ):
     chk_key = f"{key_prefix}_chk_{name}"
     cnt_key = f"{key_prefix}_cnt_{name}"
-    is_disabled = _is_disabled_for_selection(name, name, hand_type, win_type)
+    is_disabled = _is_disabled_for_selection(
+        name, name, hand_type, win_type, disabled_canonicals=disabled_canonicals
+    )
     checked = target_col.checkbox(
         name,
         key=chk_key,
@@ -605,7 +741,6 @@ def render_win_page(ctx: dict):
     if has_pinfu:
         probe_selected["ピンフ"] = 1
 
-    # 25符は常に表示し、七対子未選択時は25符が選ばれたら自動で有効な符へ戻す
     display_fu_presets: list[str] = []
     for p in fu_presets:
         p_str = str(p).strip()
@@ -679,7 +814,7 @@ def render_win_page(ctx: dict):
 
     selected: dict[str, int] = {}
 
-    # 1. ドラ（独立した行・横並びセグメント）
+    # 1. ドラ
     dora_quick_options = ["0", "1", "2", "3", "4", "5", "6〜"]
     st.caption("ドラ")
     choice_key = "dora_choice_ドラ"
@@ -712,7 +847,7 @@ def render_win_page(ctx: dict):
     if d_cnt > 0:
         selected["ドラ"] = d_cnt
 
-    # 2. 役牌（ドラのすぐ下・独立した行・横並びセグメント）
+    # 2. 役牌
     yakuhai_options = ["0", "1", "2", "3", "4〜"]
     st.caption("役牌")
     yh_choice = st.segmented_control(
@@ -763,7 +898,14 @@ def render_win_page(ctx: dict):
                     _normalize_yaku_display_name(raw_y, all_yaku_names)
                 )
 
-    # 3. 3列の役エリア：左＝1ハン役／中央＝2ハン役／右＝3ハン以上
+    checked_canonicals = _collect_currently_checked_canonicals(st.session_state)
+    disabled_canonicals = _build_disabled_canonical_set(
+        hand_type=hand_type,
+        win_type=win_type,
+        checked_canonicals=checked_canonicals,
+    )
+
+    # 3. 3列の役エリア
     han1_top_items: list[str] = []
     han1_extra_items: list[str] = []
     han1_bottom_items: list[str] = []
@@ -880,6 +1022,7 @@ def render_win_page(ctx: dict):
                 special_yaku=special_yaku,
                 selected=selected,
                 key_prefix="quick",
+                disabled_canonicals=disabled_canonicals,
             )
     with col2:
         st.caption("2ハン")
@@ -892,6 +1035,7 @@ def render_win_page(ctx: dict):
                 special_yaku=special_yaku,
                 selected=selected,
                 key_prefix="quick",
+                disabled_canonicals=disabled_canonicals,
             )
     with col3:
         st.caption("3ハン以上")
@@ -904,11 +1048,12 @@ def render_win_page(ctx: dict):
                 special_yaku=special_yaku,
                 selected=selected,
                 key_prefix="quick",
+                disabled_canonicals=disabled_canonicals,
             )
 
     consolidated_names = han1_col_items + han2_col_items + han3_plus_col_items
 
-    # 4. 役満・満貫・流局などのカテゴリは折りたたみ（st.expander）で表示
+    # 4. 役満・満貫・流局などのカテゴリは折りたたみ
     if (
         yaku_df is not None
         and not yaku_df.empty
@@ -959,7 +1104,11 @@ def render_win_page(ctx: dict):
                     chk_key = f"yaku_chk_{cat_name}_{name}"
                     cnt_key = f"yaku_cnt_{cat_name}_{name}"
                     is_disabled = _is_disabled_for_selection(
-                        raw_name, name, hand_type, win_type
+                        raw_name,
+                        name,
+                        hand_type,
+                        win_type,
+                        disabled_canonicals=disabled_canonicals,
                     )
                     checked = target_col.checkbox(
                         name,
@@ -1014,17 +1163,13 @@ def render_win_page(ctx: dict):
             manual_yaku_name, all_yaku_names
         )
         if _is_disabled_for_selection(
-            manual_yaku_name, norm_manual, hand_type, win_type
+            manual_yaku_name,
+            norm_manual,
+            hand_type,
+            win_type,
+            disabled_canonicals=disabled_canonicals,
         ):
-            reason = (
-                "ロン"
-                if (
-                    win_type == "ロン"
-                    and {manual_yaku_name, norm_manual} & TSUMO_YAKU_NAMES
-                )
-                else "鳴き"
-            )
-            st.caption(f"※ 「{norm_manual}」は{reason}では選択できません")
+            st.caption(f"※ 「{norm_manual}」は現在の条件では選択できません")
         elif norm_manual in selected and norm_manual != "ドラ":
             prev_han_from_master = (
                 _extract_row_han(
@@ -1053,6 +1198,10 @@ def render_win_page(ctx: dict):
         else:
             selected[norm_manual] = manual_yaku_han
             extra_manual_han += manual_yaku_han
+
+    conflict_warnings = _collect_conflict_warnings(set(selected.keys()))
+    for w_msg in conflict_warnings:
+        st.warning(f"⚠️ {w_msg}")
 
     has_selected_yaku = bool(selected)
     han_val = max(1, base_auto_han + extra_manual_han)

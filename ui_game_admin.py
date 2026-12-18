@@ -1,3 +1,4 @@
+from collections import Counter
 import inspect
 import random
 import re
@@ -206,10 +207,117 @@ def _extract_year_from_date(raw_date: str) -> str | None:
     return None
 
 
+def _extract_all_wins_for_furikomi(ctx: dict) -> list[dict]:
+    all_data = ctx.get("all_data") or {}
+    wins: list[dict] = []
+
+    for row in all_data.get("win_events", [])[1:]:
+        if len(row) >= 5:
+            winner = str(row[1]).strip()
+            win_type = str(row[3]).strip()
+            loser = str(row[4]).strip()
+            if winner:
+                wins.append(
+                    {
+                        "player": winner,
+                        "win_type": win_type,
+                        "loser": loser,
+                    }
+                )
+
+    if wins:
+        return wins
+
+    parse_recent_wins = ctx.get("parse_recent_wins")
+    if callable(parse_recent_wins):
+        try:
+            recent = parse_recent_wins(all_data, limit=9999)
+            if isinstance(recent, list):
+                return recent
+        except Exception:
+            pass
+    return []
+
+
+def calc_furikomi_relations(wins: list[dict], target_player: str) -> dict:
+    """
+    target_player 基準の放銃関係を返す。
+    - furikomi_to: よく振り込む人（target_player が放銃したときの和了者）
+    - furikomi_from: よく振り込んでくれる人（target_player が和了したときの放銃者）
+    """
+    target = str(target_player or "").strip()
+    furikomi_to = Counter()
+    furikomi_from = Counter()
+
+    for w in wins or []:
+        if str(w.get("win_type", "")).strip() != "ロン":
+            continue
+        winner = str(w.get("player", "")).strip()
+        loser = str(w.get("loser", "")).strip()
+        if not winner or not loser or loser in {"ツモ", "なし", "不明", "nan", "None"}:
+            continue
+
+        if winner == target:
+            furikomi_from[loser] += 1
+        if loser == target:
+            furikomi_to[winner] += 1
+
+    return {
+        "furikomi_to": furikomi_to.most_common(),
+        "furikomi_from": furikomi_from.most_common(),
+        "total_furikomi_to": sum(furikomi_to.values()),
+        "total_furikomi_from": sum(furikomi_from.values()),
+    }
+
+
+def _format_top_furikomi(
+    items: list[tuple[str, int]], total: int, limit: int = 3
+) -> str:
+    if not items or total <= 0:
+        return "データなし"
+    parts = []
+    for name, cnt in items[:limit]:
+        pct = round(cnt / total * 100)
+        parts.append(f"{name}（{cnt}回・{pct}%）")
+    return " / ".join(parts)
+
+
+def render_personal_furikomi_summary(wins: list[dict], target_player: str) -> dict:
+    rel = calc_furikomi_relations(wins, target_player)
+    st.markdown("**放銃傾向（ロン集計）**")
+    c1, c2 = st.columns(2)
+    with c1:
+        top_name, top_cnt = (
+            rel["furikomi_to"][0] if rel["furikomi_to"] else ("—", 0)
+        )
+        st.metric(
+            "よく振り込む人",
+            top_name,
+            delta=f"{top_cnt}回" if top_cnt else None,
+            delta_color="off",
+        )
+        st.caption(
+            _format_top_furikomi(rel["furikomi_to"], rel["total_furikomi_to"])
+        )
+    with c2:
+        top_name, top_cnt = (
+            rel["furikomi_from"][0] if rel["furikomi_from"] else ("—", 0)
+        )
+        st.metric(
+            "よく振り込んでくれる人",
+            top_name,
+            delta=f"{top_cnt}回" if top_cnt else None,
+            delta_color="off",
+        )
+        st.caption(
+            _format_top_furikomi(rel["furikomi_from"], rel["total_furikomi_from"])
+        )
+    return rel
+
+
 def _collect_player_yearly_and_rival_stats(
     all_data: dict, target_player: str
 ) -> dict:
-    # 1. game_id -> session_id, session_id -> year
     session_year_map: dict[str, str] = {}
     session_date_map: dict[str, str] = {}
     for row in all_data.get("sessions", [])[1:]:
@@ -230,7 +338,6 @@ def _collect_player_yearly_and_rival_stats(
             if gid:
                 game_session_map[gid] = sid
 
-    # 2. game_results 集計（年別pt・対戦相手別差pt）
     game_results_by_gid: dict[str, dict[str, float]] = {}
     game_pt_by_player: dict[str, float] = {}
     game_dates_present: set[str] = set()
@@ -261,7 +368,6 @@ def _collect_player_yearly_and_rival_stats(
                 yr = session_year_map.get(sid) or "不明"
                 yearly_pt_from_games[yr] = yearly_pt_from_games.get(yr, 0.0) + pt_f
 
-    # 3. daily_summaries 集計（game_results がない日の補完用）
     yearly_pt_from_daily: dict[str, float] = {}
     daily_supplement_total = 0.0
     for row in all_data.get("daily_summaries", [])[1:]:
@@ -277,7 +383,6 @@ def _collect_player_yearly_and_rival_stats(
                 daily_supplement_total += pt_f
                 yearly_pt_from_daily[yr] = yearly_pt_from_daily.get(yr, 0.0) + pt_f
 
-    # 年別累計pt（game_results + 補完daily_summaries）
     all_years = sorted(
         set(yearly_pt_from_games.keys()) | set(yearly_pt_from_daily.keys()),
         reverse=True,
@@ -289,7 +394,6 @@ def _collect_player_yearly_and_rival_stats(
 
     total_pt = sum(game_pt_by_player.values()) + daily_supplement_total
 
-    # 4. 得意な相手 / 苦手な相手（同卓での自分pt - 相手pt）
     rival_stats: dict[str, dict] = {}
     for gid, p_map in game_results_by_gid.items():
         if target_player not in p_map:
@@ -496,6 +600,7 @@ def _render_player_ai_analysis(
     target_player: str,
     base_metrics: dict,
     win_summary: dict,
+    furikomi_rel: dict,
 ):
     analyze_fn = ctx.get("analyze_play_style_with_ai")
     active_book = ctx.get("active_book", "")
@@ -555,6 +660,8 @@ def _render_player_ai_analysis(
             "年ごとの累計pt": base_metrics.get("yearly_rows", []),
             "得意な相手": base_metrics.get("favorite_rivals", [])[:5],
             "苦手な相手": base_metrics.get("tough_rivals", [])[:5],
+            "よく振り込む人": furikomi_rel.get("furikomi_to", [])[:5],
+            "よく振り込んでくれる人": furikomi_rel.get("furikomi_from", [])[:5],
             "役別回数上位": yaku_top,
             "詳細指標": base_metrics.get("extra_items", {}),
         }
@@ -708,7 +815,6 @@ def _render_player_personal_stats(ctx: dict, target_player: str):
         else "—",
     )
 
-    # 年ごとの累計pt
     st.markdown("**年ごとの累計pt**")
     if collected["yearly_rows"]:
         yr_df = pd.DataFrame(collected["yearly_rows"])
@@ -717,7 +823,6 @@ def _render_player_personal_stats(ctx: dict, target_player: str):
     else:
         st.caption("年別集計できる対局データがありません。")
 
-    # 得意な相手 / 苦手な相手
     st.markdown("**得意な相手・苦手な相手（同卓差pt）**")
     fav_col, tough_col = st.columns(2)
     with fav_col:
@@ -739,9 +844,14 @@ def _render_player_personal_stats(ctx: dict, target_player: str):
         else:
             st.caption("該当データなし")
 
+    wins_for_furikomi = _extract_all_wins_for_furikomi(ctx)
+    furikomi_rel = render_personal_furikomi_summary(wins_for_furikomi, target_player)
+
     win_summary = _collect_player_win_and_yaku_data(all_data, target_player)
     _render_player_win_and_yaku_summary(ctx, target_player, win_summary)
-    _render_player_ai_analysis(ctx, target_player, base_metrics, win_summary)
+    _render_player_ai_analysis(
+        ctx, target_player, base_metrics, win_summary, furikomi_rel
+    )
 
 
 def render_player_page(ctx: dict):
