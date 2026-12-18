@@ -196,6 +196,159 @@ def render_latest_data_sync_bar(ctx: dict, key_suffix: str):
                 st.rerun()
 
 
+def _extract_year_from_date(raw_date: str) -> str | None:
+    s = str(raw_date or "").strip()
+    m = re.match(r"^(\d{4})[-/]", s)
+    if m:
+        return m.group(1)
+    if len(s) >= 4 and s[:4].isdigit():
+        return s[:4]
+    return None
+
+
+def _collect_player_yearly_and_rival_stats(
+    all_data: dict, target_player: str
+) -> dict:
+    # 1. game_id -> session_id, session_id -> year
+    session_year_map: dict[str, str] = {}
+    session_date_map: dict[str, str] = {}
+    for row in all_data.get("sessions", [])[1:]:
+        if len(row) >= 2:
+            sid = str(row[0]).strip()
+            sdate = str(row[1]).strip()
+            if sid:
+                session_date_map[sid] = sdate
+                yr = _extract_year_from_date(sdate)
+                if yr:
+                    session_year_map[sid] = yr
+
+    game_session_map: dict[str, str] = {}
+    for row in all_data.get("games", [])[1:]:
+        if len(row) >= 2:
+            gid = str(row[0]).strip()
+            sid = str(row[1]).strip()
+            if gid:
+                game_session_map[gid] = sid
+
+    # 2. game_results 集計（年別pt・対戦相手別差pt）
+    game_results_by_gid: dict[str, dict[str, float]] = {}
+    game_pt_by_player: dict[str, float] = {}
+    game_dates_present: set[str] = set()
+    yearly_pt_from_games: dict[str, float] = {}
+    game_count = 0
+    ranks: list[int] = []
+
+    for row in all_data.get("game_results", [])[1:]:
+        if len(row) >= 5:
+            gid = str(row[0]).strip()
+            p = str(row[1]).strip()
+            rk = pd.to_numeric(row[3], errors="coerce")
+            pt = pd.to_numeric(row[4], errors="coerce")
+            if not gid or not p or pd.isna(pt):
+                continue
+            pt_f = float(pt)
+            game_results_by_gid.setdefault(gid, {})[p] = pt_f
+
+            if p == target_player:
+                game_count += 1
+                game_pt_by_player[gid] = pt_f
+                if pd.notna(rk) and int(rk) > 0:
+                    ranks.append(int(rk))
+                sid = game_session_map.get(gid, "")
+                sdate = session_date_map.get(sid, "")
+                if sdate:
+                    game_dates_present.add(sdate)
+                yr = session_year_map.get(sid) or "不明"
+                yearly_pt_from_games[yr] = yearly_pt_from_games.get(yr, 0.0) + pt_f
+
+    # 3. daily_summaries 集計（game_results がない日の補完用）
+    yearly_pt_from_daily: dict[str, float] = {}
+    daily_supplement_total = 0.0
+    for row in all_data.get("daily_summaries", [])[1:]:
+        if len(row) >= 3:
+            d_str = str(row[0]).strip()
+            p = str(row[1]).strip()
+            pt = pd.to_numeric(row[2], errors="coerce")
+            if p != target_player or pd.isna(pt):
+                continue
+            pt_f = float(pt)
+            yr = _extract_year_from_date(d_str) or "不明"
+            if d_str not in game_dates_present:
+                daily_supplement_total += pt_f
+                yearly_pt_from_daily[yr] = yearly_pt_from_daily.get(yr, 0.0) + pt_f
+
+    # 年別累計pt（game_results + 補完daily_summaries）
+    all_years = sorted(
+        set(yearly_pt_from_games.keys()) | set(yearly_pt_from_daily.keys()),
+        reverse=True,
+    )
+    yearly_rows: list[dict] = []
+    for yr in all_years:
+        tot_yr = yearly_pt_from_games.get(yr, 0.0) + yearly_pt_from_daily.get(yr, 0.0)
+        yearly_rows.append({"年": yr, "累計pt": round(tot_yr, 1)})
+
+    total_pt = sum(game_pt_by_player.values()) + daily_supplement_total
+
+    # 4. 得意な相手 / 苦手な相手（同卓での自分pt - 相手pt）
+    rival_stats: dict[str, dict] = {}
+    for gid, p_map in game_results_by_gid.items():
+        if target_player not in p_map:
+            continue
+        my_pt = p_map[target_player]
+        for opp, opp_pt in p_map.items():
+            if opp == target_player:
+                continue
+            diff = my_pt - opp_pt
+            rec = rival_stats.setdefault(
+                opp,
+                {"相手": opp, "対戦数": 0, "差pt合計": 0.0, "勝ち越し": 0},
+            )
+            rec["対戦数"] += 1
+            rec["差pt合計"] += diff
+            if diff > 0:
+                rec["勝ち越し"] += 1
+
+    rival_rows: list[dict] = []
+    for opp, rec in rival_stats.items():
+        cnt = rec["対戦数"]
+        diff_sum = rec["差pt合計"]
+        avg_diff = diff_sum / cnt if cnt else 0.0
+        rival_rows.append(
+            {
+                "相手": opp,
+                "対戦数": cnt,
+                "差pt合計": round(diff_sum, 1),
+                "平均差pt": round(avg_diff, 1),
+                "勝ち越し": rec["勝ち越し"],
+            }
+        )
+
+    favorite_rivals = sorted(
+        [r for r in rival_rows if r["差pt合計"] > 0],
+        key=lambda x: (x["差pt合計"], x["平均差pt"], x["対戦数"]),
+        reverse=True,
+    )
+    tough_rivals = sorted(
+        [r for r in rival_rows if r["差pt合計"] < 0],
+        key=lambda x: (x["差pt合計"], x["平均差pt"], -x["対戦数"]),
+    )
+
+    avg_rank = (sum(ranks) / len(ranks)) if ranks else None
+    first_rate = (
+        (sum(1 for r in ranks if r == 1) / len(ranks) * 100.0) if ranks else None
+    )
+
+    return {
+        "total_pt": round(total_pt, 1),
+        "games": game_count,
+        "avg_rank": round(avg_rank, 2) if avg_rank is not None else None,
+        "first_rate": round(first_rate, 1) if first_rate is not None else None,
+        "yearly_rows": yearly_rows,
+        "favorite_rivals": favorite_rivals,
+        "tough_rivals": tough_rivals,
+    }
+
+
 def _collect_player_win_and_yaku_data(
     all_data: dict, target_player: str
 ) -> dict:
@@ -374,7 +527,7 @@ def _render_player_ai_analysis(
         summary_rows = [
             {
                 "雀士": target_player,
-                "累計pt": base_metrics.get("total_pt", 0.0),
+                "Total累計pt": base_metrics.get("total_pt", 0.0),
                 "半荘数": base_metrics.get("games", 0),
                 "平均順位": base_metrics.get("avg_rank"),
                 "1着率(%)": base_metrics.get("first_rate"),
@@ -399,6 +552,9 @@ def _render_player_ai_analysis(
         extra_context = {
             "対象雀士": target_player,
             "個人成績サマリー": summary_rows[0],
+            "年ごとの累計pt": base_metrics.get("yearly_rows", []),
+            "得意な相手": base_metrics.get("favorite_rivals", [])[:5],
+            "苦手な相手": base_metrics.get("tough_rivals", [])[:5],
             "役別回数上位": yaku_top,
             "詳細指標": base_metrics.get("extra_items", {}),
         }
@@ -444,6 +600,8 @@ def _render_player_personal_stats(ctx: dict, target_player: str):
             st.session_state.pop("player_personal_ai_analysis", None)
             st.rerun()
 
+    collected = _collect_player_yearly_and_rival_stats(all_data, target_player)
+
     ext_stats = None
     if callable(parse_all_player_stats_extended):
         try:
@@ -466,66 +624,46 @@ def _render_player_personal_stats(ctx: dict, target_player: str):
                 player_row = matched.iloc[0].to_dict()
 
     base_metrics = {
-        "total_pt": 0.0,
-        "games": 0,
-        "avg_rank": None,
-        "first_rate": None,
+        "total_pt": collected["total_pt"],
+        "games": collected["games"],
+        "avg_rank": collected["avg_rank"],
+        "first_rate": collected["first_rate"],
+        "yearly_rows": collected["yearly_rows"],
+        "favorite_rivals": collected["favorite_rivals"],
+        "tough_rivals": collected["tough_rivals"],
         "extra_items": {},
     }
 
     if player_row:
-        pt_val = pd.to_numeric(
-            player_row.get("累計pt", player_row.get("total_pt", 0)),
-            errors="coerce",
-        )
         games_val = pd.to_numeric(
-            player_row.get("半荘数", player_row.get("games", 0)),
+            player_row.get("半荘数", player_row.get("games", collected["games"])),
             errors="coerce",
         )
         avg_rank_val = pd.to_numeric(
-            player_row.get("平均順位", player_row.get("avg_rank", 0)),
+            player_row.get(
+                "平均順位", player_row.get("avg_rank", collected["avg_rank"])
+            ),
             errors="coerce",
         )
         first_rate_val = pd.to_numeric(
-            player_row.get("1着率(%)", player_row.get("top_rate", 0)),
+            player_row.get(
+                "1着率(%)", player_row.get("top_rate", collected["first_rate"])
+            ),
             errors="coerce",
         )
 
-        base_metrics["total_pt"] = (
-            round(float(pt_val), 1) if pd.notna(pt_val) else 0.0
+        base_metrics["games"] = (
+            int(games_val) if pd.notna(games_val) else collected["games"]
         )
-        base_metrics["games"] = int(games_val) if pd.notna(games_val) else 0
         base_metrics["avg_rank"] = (
             round(float(avg_rank_val), 2)
             if pd.notna(avg_rank_val) and float(avg_rank_val) > 0
-            else None
+            else collected["avg_rank"]
         )
         base_metrics["first_rate"] = (
             round(float(first_rate_val), 1)
             if pd.notna(first_rate_val)
-            else None
-        )
-
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric(
-            "累計pt",
-            f"{float(pt_val):+.1f}" if pd.notna(pt_val) else "0.0",
-        )
-        m2.metric(
-            "半荘数",
-            f"{int(games_val)}" if pd.notna(games_val) else "0",
-        )
-        m3.metric(
-            "平均順位",
-            f"{float(avg_rank_val):.2f}"
-            if pd.notna(avg_rank_val) and float(avg_rank_val) > 0
-            else "—",
-        )
-        m4.metric(
-            "1着率",
-            f"{float(first_rate_val):.1f}%"
-            if pd.notna(first_rate_val)
-            else "—",
+            else collected["first_rate"]
         )
 
         extra_items = {
@@ -553,45 +691,53 @@ def _render_player_personal_stats(ctx: dict, target_player: str):
                     [{"項目": k, "値": v} for k, v in extra_items.items()]
                 )
                 st.dataframe(detail_df, hide_index=True, width="stretch")
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Total累計pt", f"{base_metrics['total_pt']:+.1f}")
+    m2.metric("半荘数", f"{base_metrics['games']}")
+    m3.metric(
+        "平均順位",
+        f"{base_metrics['avg_rank']:.2f}"
+        if base_metrics["avg_rank"] is not None
+        else "—",
+    )
+    m4.metric(
+        "1着率",
+        f"{base_metrics['first_rate']:.1f}%"
+        if base_metrics["first_rate"] is not None
+        else "—",
+    )
+
+    # 年ごとの累計pt
+    st.markdown("**年ごとの累計pt**")
+    if collected["yearly_rows"]:
+        yr_df = pd.DataFrame(collected["yearly_rows"])
+        yr_df["累計pt"] = yr_df["累計pt"].map(lambda x: f"{float(x):+.1f}")
+        st.dataframe(yr_df, hide_index=True, width="stretch")
     else:
-        p_records = []
-        for row in all_data.get("game_results", [])[1:]:
-            if len(row) >= 5 and str(row[1]).strip() == target_player:
-                sc = pd.to_numeric(row[2], errors="coerce")
-                rk = pd.to_numeric(row[3], errors="coerce")
-                pt = pd.to_numeric(row[4], errors="coerce")
-                p_records.append(
-                    {
-                        "score": int(sc) if pd.notna(sc) else 0,
-                        "rank": int(rk) if pd.notna(rk) else 0,
-                        "pt": float(pt) if pd.notna(pt) else 0.0,
-                    }
-                )
-        if p_records:
-            tot_pt = sum(x["pt"] for x in p_records)
-            g_cnt = len(p_records)
-            ranks = [x["rank"] for x in p_records if x["rank"] > 0]
-            avg_r = sum(ranks) / len(ranks) if ranks else 0.0
-            first_cnt = sum(1 for r in ranks if r == 1)
-            f_rate = (first_cnt / len(ranks) * 100) if ranks else None
+        st.caption("年別集計できる対局データがありません。")
 
-            base_metrics["total_pt"] = round(tot_pt, 1)
-            base_metrics["games"] = g_cnt
-            base_metrics["avg_rank"] = round(avg_r, 2) if ranks else None
-            base_metrics["first_rate"] = (
-                round(f_rate, 1) if f_rate is not None else None
-            )
-
-            m1, m2, m3, m4 = st.columns(4)
-            m1.metric("累計pt", f"{tot_pt:+.1f}")
-            m2.metric("半荘数", f"{g_cnt}")
-            m3.metric("平均順位", f"{avg_r:.2f}" if ranks else "—")
-            m4.metric(
-                "1着率",
-                f"{f_rate:.1f}%" if f_rate is not None else "—",
-            )
+    # 得意な相手 / 苦手な相手
+    st.markdown("**得意な相手・苦手な相手（同卓差pt）**")
+    fav_col, tough_col = st.columns(2)
+    with fav_col:
+        st.caption("得意な相手")
+        if collected["favorite_rivals"]:
+            fav_df = pd.DataFrame(collected["favorite_rivals"][:5]).copy()
+            fav_df["差pt合計"] = fav_df["差pt合計"].map(lambda x: f"{float(x):+.1f}")
+            fav_df["平均差pt"] = fav_df["平均差pt"].map(lambda x: f"{float(x):+.1f}")
+            st.dataframe(fav_df, hide_index=True, width="stretch")
         else:
-            st.caption("まだ半荘成績データがありません。")
+            st.caption("該当データなし")
+    with tough_col:
+        st.caption("苦手な相手")
+        if collected["tough_rivals"]:
+            tough_df = pd.DataFrame(collected["tough_rivals"][:5]).copy()
+            tough_df["差pt合計"] = tough_df["差pt合計"].map(lambda x: f"{float(x):+.1f}")
+            tough_df["平均差pt"] = tough_df["平均差pt"].map(lambda x: f"{float(x):+.1f}")
+            st.dataframe(tough_df, hide_index=True, width="stretch")
+        else:
+            st.caption("該当データなし")
 
     win_summary = _collect_player_win_and_yaku_data(all_data, target_player)
     _render_player_win_and_yaku_summary(ctx, target_player, win_summary)
@@ -738,8 +884,6 @@ def _render_multi_table_editor(
                 used_so_far.add(m)
         current_values[t_name] = dedup_vals
 
-    # 2卓構成で、1卓目（A卓）に4人選ばれているときは、2卓目（B卓）に残りを自動セットする
-    # （直前に「4人ずつ自動振り分け」を押したターンはシャッフル結果をそのまま維持する）
     if not just_auto_split and len(active_table_names) == 2:
         t1, t2 = active_table_names
         if len(current_values[t1]) == 4:
@@ -1008,7 +1152,6 @@ def render_game_page(ctx: dict):
     bind_game_to_table_fn = ctx.get("bind_game_to_table")
     get_game_table_map_fn = ctx.get("get_game_table_map")
 
-    # スマホ幅でも2x2（2列×2行）を維持しやすくするCSS
     st.markdown(
         """
         <style>
@@ -1259,7 +1402,6 @@ def render_game_page(ctx: dict):
         if key not in st.session_state:
             st.session_state[key] = None
 
-    # 2行×2列（2x2）で確実に配置
     scores_100: dict[str, int] = {}
     grid_row_1 = st.columns(2, gap="small")
     with grid_row_1[0]:
@@ -1563,7 +1705,6 @@ def render_game_page(ctx: dict):
                 )
                 st.rerun()
 
-    # 成績表の直上に「本日の対局は終了する」ボタン（赤以外の落ち着いた色）
     st.divider()
     st.markdown(
         """
@@ -1620,7 +1761,6 @@ def render_game_page(ctx: dict):
                     table_round_counters.get(t_name, 0) + 1
                 )
                 local_round = table_round_counters[t_name]
-                # 「A卓」→「A1」、「B卓」→「B1」にする（末尾の「卓」を外した表記）
                 prefix = re.sub(r"卓$", "", str(t_name).strip())
                 disp_round = f"{prefix}{local_round}"
             else:
