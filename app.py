@@ -113,6 +113,9 @@ active_book = st.session_state.active_spreadsheet
 st.markdown(
     """
     <style>
+    .block-container {
+        padding-top: 1.5rem !important;
+    }
     .shukan-chunen-title {
         display: flex;
         align-items: baseline;
