@@ -118,7 +118,7 @@ st.markdown(
         align-items: baseline;
         gap: 0.35rem;
         margin: 0 0 0.25rem 0;
-        line-height: 1.15;
+        line-height: 1.2;
     }
     .shukan-chunen-prefix {
         font-size: 0.85rem;
@@ -132,33 +132,6 @@ st.markdown(
         color: inherit;
         letter-spacing: 0.03em;
     }
-    div[data-testid="stCaptionContainer"] {
-        margin-top: 0 !important;
-        margin-bottom: 0.2rem !important;
-    }
-    /* st.segmented_control の実体（stButtonGroup / stSegmentedControl）をまとめて縮小 */
-    div[data-testid="stSegmentedControl"],
-    div[data-testid="stButtonGroup"] {
-        margin-top: 0.08rem !important;
-        margin-bottom: 0.16rem !important;
-    }
-    div[data-testid="stSegmentedControl"] > div,
-    div[data-testid="stButtonGroup"] > div {
-        min-height: 0 !important;
-        height: auto !important;
-        gap: 0.25rem !important;
-    }
-    div[data-testid="stSegmentedControl"] button,
-    div[data-testid="stButtonGroup"] button,
-    div[data-testid="stSegmentedControl"] [role="radio"],
-    div[data-testid="stButtonGroup"] [role="radio"] {
-        min-height: 1.45rem !important;
-        height: 1.55rem !important;
-        max-height: 1.55rem !important;
-        padding: 0.05rem 0.6rem !important;
-        font-size: 0.82rem !important;
-        line-height: 1.1 !important;
-    }
     </style>
     <div class="shukan-chunen-title" aria-label="習慣中年雀譜">
         <span class="shukan-chunen-prefix">🀄 習慣中年</span>
@@ -167,6 +140,7 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+st.caption(f"対局/成績管理・AI分析 ｜ 接続先: {active_book}")
 
 MENU_ROWS = [
     ["雀士登録"],
