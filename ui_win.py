@@ -408,58 +408,46 @@ def render_win_page(ctx: dict):
 
     dora_names = ["ドラ"]
 
+    st.markdown('<div id="win-page-scope"></div>', unsafe_allow_html=True)
     st.markdown(
         """
         <style>
-        .block-container {
-            padding-top: 0.45rem !important;
+        /* 和了登録の固定バー用余白（ページ全体は他画面と揃える） */
+        .main .block-container {
             padding-bottom: 10.5rem !important;
-            padding-left: 0.45rem !important;
-            padding-right: 0.45rem !important;
-            max-width: 100% !important;
         }
-        div[data-testid="stVerticalBlock"] > div {
+
+        /* 和了登録スコープ内の縦間隔・文字サイズのみ調整 */
+        div[data-testid="stVerticalBlock"]:has(#win-page-scope) > div {
             gap: 0.08rem !important;
         }
-        div[data-testid="stHorizontalBlock"] {
-            display: flex !important;
-            flex-direction: row !important;
-            flex-wrap: nowrap !important;
-            align-items: stretch !important;
-            gap: 0.35rem !important;
-        }
-        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
-            flex: 1 1 0 !important;
-            min-width: 0 !important;
-            width: auto !important;
-        }
-        div[data-testid="stCheckbox"] label,
-        div[data-testid="stRadio"] label,
-        div[data-testid="stSegmentedControl"] button {
+        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCheckbox"] label,
+        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stRadio"] label,
+        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stSegmentedControl"] button {
             font-size: 0.74rem !important;
             line-height: 1.1 !important;
         }
-        div[data-testid="stCheckbox"] label {
+        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCheckbox"] label {
             margin-bottom: 0px !important;
             padding-top: 0px !important;
             padding-bottom: 0px !important;
         }
-        div[data-testid="stCheckbox"] label p {
+        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCheckbox"] label p {
             white-space: nowrap !important;
             overflow: hidden !important;
             text-overflow: ellipsis !important;
             font-size: 0.74rem !important;
         }
-        div[data-testid="stCheckbox"] input:disabled + div,
-        div[data-testid="stCheckbox"] label:has(input:disabled) {
+        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCheckbox"] input:disabled + div,
+        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCheckbox"] label:has(input:disabled) {
             opacity: 0.38 !important;
             color: #9ca3af !important;
             cursor: not-allowed !important;
         }
-        div[data-testid="stSegmentedControl"] {
+        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stSegmentedControl"] {
             min-height: 1.65rem !important;
         }
-        div[data-testid="stSegmentedControl"] button {
+        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stSegmentedControl"] button {
             padding-top: 0.1rem !important;
             padding-bottom: 0.1rem !important;
             padding-left: 0.22rem !important;
@@ -467,30 +455,32 @@ def render_win_page(ctx: dict):
             min-height: 1.55rem !important;
             min-width: 0 !important;
         }
-        div[data-testid="stSegmentedControl"] button:disabled {
+        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stSegmentedControl"] button:disabled {
             opacity: 0.38 !important;
             background-color: #e5e7eb !important;
             color: #6b7280 !important;
             cursor: not-allowed !important;
         }
-        div[data-testid="stCheckbox"] {
+        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCheckbox"] {
             min-height: 1.25rem !important;
         }
-        div[data-testid="stCaptionContainer"] p {
+        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCaptionContainer"] p {
             margin-top: 0px !important;
             margin-bottom: 0px !important;
             line-height: 1.15 !important;
             font-size: 0.7rem !important;
         }
-        hr {
+        div[data-testid="stVerticalBlock"]:has(#win-page-scope) hr {
             margin-top: 0.2rem !important;
             margin-bottom: 0.2rem !important;
         }
-        h3 {
+        div[data-testid="stVerticalBlock"]:has(#win-page-scope) h3 {
             margin-top: 0.1rem !important;
             margin-bottom: 0.15rem !important;
             font-size: 0.92rem !important;
         }
+
+        /* 下部固定バー（和了を保存）は維持 */
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) {
             position: fixed !important;
             left: 0 !important;

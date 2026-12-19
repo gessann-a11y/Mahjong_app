@@ -146,7 +146,7 @@ MENU_ROWS = [
     ["雀士登録", "対局日管理"],
     ["半荘結果登録", "和了登録"],
     ["本日の結果", "闘牌データ分析"],
-    ["点数一覧"],
+    ["点数早見表"],
 ]
 MENU_PAGES = [item for row in MENU_ROWS for item in row]
 
@@ -1520,7 +1520,7 @@ elif page == "本日の結果":
     render_today_results_page(ctx)
 elif page == "闘牌データ分析":
     render_analysis_page(ctx)
-elif page == "点数一覧":
+elif page == "点数早見表":
     render_score_table_page(ctx)
 
 if ctx.get("default_win_player"):
