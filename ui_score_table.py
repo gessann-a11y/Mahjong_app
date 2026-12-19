@@ -81,14 +81,6 @@ def _build_score_df(is_oya: bool, is_tsumo: bool) -> pd.DataFrame:
 
 def render_score_table_page(ctx: dict):
     st.header("点数早見表")
-    st.caption("複数人で入力中は最新データを反映すると安心です")
-
-    if st.button("最新データ更新", width="stretch", key="score_table_refresh_btn"):
-        clear_all_caches = ctx.get("clear_all_caches")
-        if callable(clear_all_caches):
-            clear_all_caches()
-        st.rerun()
-
     st.caption("4人麻雀（アリアリ・切り上げ満貫なし・100符まで）の基本点数表です。")
 
     st.markdown(
