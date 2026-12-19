@@ -136,26 +136,27 @@ st.markdown(
         margin-top: 0 !important;
         margin-bottom: 0.2rem !important;
     }
-    /* セグメントコントロールの行間・内側の高さ制限をまとめて縮める */
-    div[data-testid="stSegmentedControl"] {
-        margin-top: 0.1rem !important;
-        margin-bottom: 0.2rem !important;
+    /* st.segmented_control の実体（stButtonGroup / stSegmentedControl）をまとめて縮小 */
+    div[data-testid="stSegmentedControl"],
+    div[data-testid="stButtonGroup"] {
+        margin-top: 0.08rem !important;
+        margin-bottom: 0.16rem !important;
     }
     div[data-testid="stSegmentedControl"] > div,
-    div[data-testid="stSegmentedControl"] > div > div {
+    div[data-testid="stButtonGroup"] > div {
         min-height: 0 !important;
         height: auto !important;
+        gap: 0.25rem !important;
     }
     div[data-testid="stSegmentedControl"] button,
-    div[data-testid="stSegmentedControl"] label,
-    div[data-testid="stSegmentedControl"] [role="radio"] {
-        min-height: 1.5rem !important;
-        height: 1.65rem !important;
-        padding-top: 0 !important;
-        padding-bottom: 0 !important;
-        padding-left: 0.65rem !important;
-        padding-right: 0.65rem !important;
-        font-size: 0.85rem !important;
+    div[data-testid="stButtonGroup"] button,
+    div[data-testid="stSegmentedControl"] [role="radio"],
+    div[data-testid="stButtonGroup"] [role="radio"] {
+        min-height: 1.45rem !important;
+        height: 1.55rem !important;
+        max-height: 1.55rem !important;
+        padding: 0.05rem 0.6rem !important;
+        font-size: 0.82rem !important;
         line-height: 1.1 !important;
     }
     </style>
