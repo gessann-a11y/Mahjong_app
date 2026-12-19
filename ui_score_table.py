@@ -4,7 +4,7 @@ from ui_game_admin import render_latest_data_sync_bar
 
 
 def render_score_table_page(ctx: dict):
-    st.subheader("点数一覧")
+    st.subheader("点数早見表")
     render_latest_data_sync_bar(ctx, "score_table")
     st.caption("4人麻雀（アリアリ・切り上げ満貫なし）の基本点数表です。")
 
