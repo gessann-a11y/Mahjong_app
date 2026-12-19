@@ -1772,7 +1772,6 @@ def render_game_page(ctx: dict):
 
     computed_results: list[dict] = []
     final_results: list[dict] = []
-    preview_rows: list[dict] = []
     is_valid_100k = sum(scores.values()) == 100000
 
     if is_valid_100k:
@@ -1830,34 +1829,6 @@ def render_game_page(ctx: dict):
                 )
         else:
             final_results = computed_results
-
-        preview_rows = [
-            {
-                "順位": r["rank"],
-                "雀士": r["player"],
-                "素点": f"{r['score']:,}",
-                "pt": f"{int(r['point']):+d}",
-            }
-            for r in final_results
-        ]
-    else:
-        for idx, p_name in enumerate(rank_order, start=1):
-            sc_val = int(scores[p_name])
-            preview_rows.append(
-                {
-                    "順位": idx,
-                    "雀士": p_name,
-                    "素点": f"{sc_val:,}",
-                    "pt": "—",
-                }
-            )
-
-    st.markdown("**計算プレビュー（順位・pt）**")
-    if not is_valid_100k:
-        st.caption(
-            f"現在の入力値（合計 {total_100} / 1000）を反映中。合計1000になるとptを計算します。"
-        )
-    st.dataframe(pd.DataFrame(preview_rows), hide_index=True, width="stretch")
 
     if st.button(
         "半荘を保存",
