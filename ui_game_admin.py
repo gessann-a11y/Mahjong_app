@@ -1073,7 +1073,7 @@ def render_session_page(ctx: dict):
     get_table_assignments_fn = ctx.get("get_session_table_assignments")
     set_table_assignments_fn = ctx.get("set_session_table_assignments")
 
-    st.header("対局日管理")
+    st.header("対局登録")
 
     st.info(f"今日の対局日（JST）: {today_str}")
 
@@ -1444,7 +1444,7 @@ def render_game_page(ctx: dict):
         pool = base_pool
 
     if len(pool) < 4:
-        st.warning("「対局日管理」で参加者を4人以上登録してください")
+        st.warning("「対局登録」で参加者を4人以上登録してください")
         st.stop()
 
     scope_tag = (
