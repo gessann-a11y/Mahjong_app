@@ -133,14 +133,15 @@ st.markdown(
         letter-spacing: 0.03em;
     }
     div[data-testid="stCaptionContainer"] {
-        margin-top: -0.25rem !important;
-        margin-bottom: 0.25rem !important;
-    }
-    div[data-testid="stSegmentedControl"] {
         margin-top: -0.35rem !important;
-        margin-bottom: -0.25rem !important;
-        padding-top: 0 !important;
-        padding-bottom: 0 !important;
+        margin-bottom: 0.1rem !important;
+    }
+    div[data-testid="stVerticalBlock"]:has(div[data-testid="stSegmentedControl"]) {
+        gap: 0.25rem !important;
+    }
+    div[data-testid="stElementContainer"]:has(div[data-testid="stSegmentedControl"]) {
+        margin-top: -0.3rem !important;
+        margin-bottom: -0.3rem !important;
     }
     </style>
     <div class="shukan-chunen-title" aria-label="習慣中年雀譜">
