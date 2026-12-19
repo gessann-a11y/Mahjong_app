@@ -412,31 +412,12 @@ def render_win_page(ctx: dict):
     st.markdown(
         """
         <style>
-        /* 和了登録の固定バー用余白（ページ全体は他画面と揃える） */
-        .main .block-container {
-            padding-bottom: 10.5rem !important;
-        }
-
-        /* 和了登録スコープ内の縦間隔・文字サイズのみ調整 */
-        div[data-testid="stVerticalBlock"]:has(#win-page-scope) > div {
-            gap: 0.08rem !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCheckbox"] label,
-        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stRadio"] label,
-        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stSegmentedControl"] button {
-            font-size: 0.74rem !important;
-            line-height: 1.1 !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCheckbox"] label {
-            margin-bottom: 0px !important;
-            padding-top: 0px !important;
-            padding-bottom: 0px !important;
-        }
+        /* PC・広画面はStreamlit標準のまま（タイトル・メニューは隠さない） */
         div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCheckbox"] label p {
+            font-size: 0.74rem !important;
             white-space: nowrap !important;
             overflow: hidden !important;
             text-overflow: ellipsis !important;
-            font-size: 0.74rem !important;
         }
         div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCheckbox"] input:disabled + div,
         div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCheckbox"] label:has(input:disabled) {
@@ -444,63 +425,24 @@ def render_win_page(ctx: dict):
             color: #9ca3af !important;
             cursor: not-allowed !important;
         }
-        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stSegmentedControl"] {
-            min-height: 1.65rem !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stSegmentedControl"] button {
-            padding-top: 0.1rem !important;
-            padding-bottom: 0.1rem !important;
-            padding-left: 0.22rem !important;
-            padding-right: 0.22rem !important;
-            min-height: 1.55rem !important;
-            min-width: 0 !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stSegmentedControl"] button:disabled {
-            opacity: 0.38 !important;
-            background-color: #e5e7eb !important;
-            color: #6b7280 !important;
-            cursor: not-allowed !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCheckbox"] {
-            min-height: 1.25rem !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCaptionContainer"] p {
-            margin-top: 0px !important;
-            margin-bottom: 0px !important;
-            line-height: 1.15 !important;
-            font-size: 0.7rem !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#win-page-scope) hr {
-            margin-top: 0.2rem !important;
-            margin-bottom: 0.2rem !important;
-        }
-        div[data-testid="stVerticalBlock"]:has(#win-page-scope) h3 {
-            margin-top: 0.1rem !important;
-            margin-bottom: 0.15rem !important;
-            font-size: 0.92rem !important;
+
+        /* スマホ幅（640px以下）だけ役一覧を3列維持 */
+        @media (max-width: 640px) {
+            div[data-testid="stElementContainer"]:has(.win-yaku-3col-anchor) + div[data-testid="stHorizontalBlock"] {
+                display: flex !important;
+                flex-direction: row !important;
+                flex-wrap: nowrap !important;
+                align-items: flex-start !important;
+                gap: 0.25rem !important;
+            }
+            div[data-testid="stElementContainer"]:has(.win-yaku-3col-anchor) + div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
+                flex: 1 1 0 !important;
+                min-width: 0 !important;
+                width: 33.333% !important;
+            }
         }
 
-        /* 役一覧（1ハン/2ハン/3ハン以上・expander内）だけスマホでも3列を維持 */
-        div[data-testid="stElementContainer"]:has(.win-yaku-3col-anchor) + div[data-testid="stHorizontalBlock"] {
-            display: flex !important;
-            flex-direction: row !important;
-            flex-wrap: nowrap !important;
-            align-items: flex-start !important;
-            gap: 0.3rem !important;
-        }
-        div[data-testid="stElementContainer"]:has(.win-yaku-3col-anchor) + div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
-            flex: 1 1 0 !important;
-            min-width: 0 !important;
-            width: 33.333% !important;
-        }
-        div[data-testid="stElementContainer"]:has(.win-yaku-3col-anchor) + div[data-testid="stHorizontalBlock"] div[data-testid="stCheckbox"] label p {
-            font-size: 0.72rem !important;
-            white-space: nowrap !important;
-            overflow: hidden !important;
-            text-overflow: ellipsis !important;
-        }
-
-        /* 下部固定バー（和了を保存）は維持 */
+        /* 下部固定バー（和了を保存） */
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) {
             position: fixed !important;
             left: 0 !important;
@@ -508,21 +450,9 @@ def render_win_page(ctx: dict):
             bottom: 3.6rem !important;
             z-index: 999 !important;
             background-color: #ffffff !important;
-            padding: 0.35rem 0.65rem 0.35rem 0.65rem !important;
-            height: auto !important;
-            min-height: 2.5rem !important;
-            max-height: none !important;
-            overflow: visible !important;
+            padding: 0.35rem 0.65rem !important;
             border-top: 1px solid rgba(49, 51, 63, 0.25);
             box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.08);
-        }
-        div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) > div,
-        div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) [data-testid="stMarkdownContainer"] {
-            background-color: #ffffff !important;
-            height: auto !important;
-            min-height: 2.1rem !important;
-            max-height: none !important;
-            overflow: visible !important;
         }
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) + div[data-testid="stElementContainer"] {
             position: fixed !important;
@@ -537,15 +467,8 @@ def render_win_page(ctx: dict):
             display: block !important;
             font-size: 0.72rem !important;
             line-height: 1.3 !important;
-            height: auto !important;
-            min-height: 2.0rem !important;
-            max-height: none !important;
             color: #111827 !important;
             background-color: #ffffff !important;
-            white-space: normal !important;
-            overflow-wrap: anywhere !important;
-            word-break: break-word !important;
-            overflow: visible !important;
         }
         .win-live-score-line {
             display: block !important;
@@ -558,7 +481,7 @@ def render_win_page(ctx: dict):
         """,
         unsafe_allow_html=True,
     )
-
+    
     st.subheader("和了登録")
     render_latest_data_sync_bar(ctx, "win_page")
 
