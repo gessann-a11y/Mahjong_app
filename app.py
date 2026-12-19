@@ -117,8 +117,8 @@ st.markdown(
         display: flex;
         align-items: baseline;
         gap: 0.35rem;
-        margin: 0 0 0.25rem 0;
-        line-height: 1.2;
+        margin: 0 0 0.05rem 0;
+        line-height: 1.05;
     }
     .shukan-chunen-prefix {
         font-size: 0.85rem;
@@ -131,6 +131,16 @@ st.markdown(
         font-weight: 800;
         color: inherit;
         letter-spacing: 0.03em;
+    }
+    div[data-testid="stCaptionContainer"] {
+        margin-top: -0.25rem !important;
+        margin-bottom: 0.25rem !important;
+    }
+    div[data-testid="stSegmentedControl"] {
+        margin-top: -0.35rem !important;
+        margin-bottom: -0.25rem !important;
+        padding-top: 0 !important;
+        padding-bottom: 0 !important;
     }
     </style>
     <div class="shukan-chunen-title" aria-label="習慣中年雀譜">
