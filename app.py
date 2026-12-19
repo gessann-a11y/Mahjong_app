@@ -117,7 +117,7 @@ st.markdown(
         display: flex;
         align-items: baseline;
         gap: 0.35rem;
-        margin: 0 0 0.3rem 0;
+        margin: 0 0 0.25rem 0;
         line-height: 1.15;
     }
     .shukan-chunen-prefix {
@@ -132,23 +132,31 @@ st.markdown(
         color: inherit;
         letter-spacing: 0.03em;
     }
-    /* キャプションとメニュー間の余白はプラス〜0で安全に保つ */
     div[data-testid="stCaptionContainer"] {
         margin-top: 0 !important;
-        margin-bottom: 0.25rem !important;
+        margin-bottom: 0.2rem !important;
     }
-    /* メニューのセグメントボタン自体の高さを抑える（文字切れ防止のため適度な下限） */
+    /* セグメントコントロールの行間・内側の高さ制限をまとめて縮める */
     div[data-testid="stSegmentedControl"] {
-        margin-top: 0.15rem !important;
-        margin-bottom: 0.25rem !important;
+        margin-top: 0.1rem !important;
+        margin-bottom: 0.2rem !important;
+    }
+    div[data-testid="stSegmentedControl"] > div,
+    div[data-testid="stSegmentedControl"] > div > div {
+        min-height: 0 !important;
+        height: auto !important;
     }
     div[data-testid="stSegmentedControl"] button,
+    div[data-testid="stSegmentedControl"] label,
     div[data-testid="stSegmentedControl"] [role="radio"] {
-        min-height: 1.75rem !important;
-        height: auto !important;
-        padding-top: 0.18rem !important;
-        padding-bottom: 0.18rem !important;
-        line-height: 1.2 !important;
+        min-height: 1.5rem !important;
+        height: 1.65rem !important;
+        padding-top: 0 !important;
+        padding-bottom: 0 !important;
+        padding-left: 0.65rem !important;
+        padding-right: 0.65rem !important;
+        font-size: 0.85rem !important;
+        line-height: 1.1 !important;
     }
     </style>
     <div class="shukan-chunen-title" aria-label="習慣中年雀譜">
@@ -158,6 +166,7 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
 MENU_ROWS = [
     ["雀士登録"],
     ["対局登録", "和了登録", "半荘結果登録"],
