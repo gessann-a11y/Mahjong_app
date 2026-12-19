@@ -1234,6 +1234,28 @@ def render_session_page(ctx: dict):
         st.caption("対局日がまだありません。上のボタンから作成してください。")
 
 
+def _render_inline_pt_badge(rt_map: dict[str, dict], player_name: str):
+    rec = rt_map.get(player_name)
+    if rec is None:
+        st.markdown(
+            '<div style="font-size:0.74rem;color:#64748b;margin:-0.25rem 0 0.45rem 0.1rem;">pt: —</div>',
+            unsafe_allow_html=True,
+        )
+        return
+    pt_val = int(rec["point"])
+    rk_val = int(rec["rank"])
+    color = (
+        "#15803d"
+        if pt_val > 0
+        else ("#b91c1c" if pt_val < 0 else "#334155")
+    )
+    st.markdown(
+        f'<div style="font-size:0.78rem;font-weight:700;color:{color};margin:-0.25rem 0 0.45rem 0.1rem;">'
+        f"{rk_val}位 ／ {pt_val:+d}pt</div>",
+        unsafe_allow_html=True,
+    )
+
+
 def render_game_page(ctx: dict):
     active_book = ctx["active_book"]
     today_str = ctx["today_str"]
@@ -1512,6 +1534,95 @@ def render_game_page(ctx: dict):
         if key not in st.session_state:
             st.session_state[key] = None
 
+    # 各入力欄の直下に出すリアルタイムptを先に算出
+    provisional_scores_100: dict[str, int] = {}
+    has_any_score_input = False
+    if auto_last:
+        for p in players[:3]:
+            raw_v = st.session_state.get(f"score_100_{scope_tag}_{p}")
+            if raw_v is not None:
+                has_any_score_input = True
+            provisional_scores_100[p] = int(raw_v) if raw_v is not None else 0
+        provisional_scores_100[players[3]] = int(
+            1000 - sum(provisional_scores_100.values())
+        )
+    else:
+        for p in players:
+            raw_v = st.session_state.get(f"score_100_{scope_tag}_{p}")
+            if raw_v is not None:
+                has_any_score_input = True
+            provisional_scores_100[p] = int(raw_v) if raw_v is not None else 0
+
+    provisional_scores = {p: v * 100 for p, v in provisional_scores_100.items()}
+    rt_map: dict[str, dict] = {}
+    if has_any_score_input and sum(provisional_scores.values()) == 100000:
+        rt_rank_order = [
+            p
+            for p, _ in sorted(
+                provisional_scores.items(), key=lambda x: x[1], reverse=True
+            )
+        ]
+        rt_tobi_players = [p for p, s in provisional_scores.items() if s < 0]
+        rt_attacker = None
+        rt_tobi_awarded_count = 0
+        if rt_tobi_players:
+            rt_candidates = [
+                p for p in players if p not in rt_tobi_players
+            ]
+            if rt_candidates:
+                atk_key = f"tobi_attacker_{scope_tag}"
+                rt_attacker = (
+                    st.session_state.get(atk_key)
+                    if st.session_state.get(atk_key) in rt_candidates
+                    else rt_candidates[0]
+                )
+                no_award_key = f"tobi_no_award_{scope_tag}"
+                no_award_vals = st.session_state.get(no_award_key) or []
+                rt_tobi_awarded_count = sum(
+                    1 for p in rt_tobi_players if p not in no_award_vals
+                )
+
+        rt_groups: dict[int, list[str]] = {}
+        for p, s in provisional_scores.items():
+            rt_groups.setdefault(s, []).append(p)
+        for s, members in rt_groups.items():
+            if len(members) >= 2:
+                tie_key = f"tie_order_{scope_tag}_{s}"
+                chosen_order = [
+                    m
+                    for m in (st.session_state.get(tie_key) or [])
+                    if m in members
+                ]
+                ordered_group = chosen_order + [
+                    m for m in members if m not in chosen_order
+                ]
+                pos_list = sorted(
+                    rt_rank_order.index(m)
+                    for m in members
+                    if m in rt_rank_order
+                )
+                for idx_r, m in zip(pos_list, ordered_group):
+                    rt_rank_order[idx_r] = m
+
+        try:
+            for r in calc_points(
+                provisional_scores,
+                rt_rank_order,
+                rt_attacker,
+                tobi_awarded_count=rt_tobi_awarded_count,
+            ):
+                p_name = r["player"]
+                pt_val = int(r["point"])
+                if st.session_state.get(f"pt_manual_mode_{scope_tag}"):
+                    ov_val = st.session_state.get(
+                        f"pt_override_{scope_tag}_{p_name}"
+                    )
+                    if ov_val is not None:
+                        pt_val = int(ov_val)
+                rt_map[p_name] = {**r, "point": pt_val}
+        except Exception:
+            rt_map = {}
+
     scores_100: dict[str, int] = {}
     grid_row_1 = st.columns(2, gap="small")
     with grid_row_1[0]:
@@ -1542,15 +1653,35 @@ def render_game_page(ctx: dict):
                     key=f"score_100_{scope_tag}_{p}",
                 )
                 scores_100[p] = int(val) if val is not None else 0
+                _render_inline_pt_badge(rt_map, p)
 
         rem_100 = int(1000 - sum(scores_100.values()))
         scores_100[last_one] = rem_100
+        rec_last = rt_map.get(last_one)
+        if rec_last is not None:
+            pt_last = int(rec_last["point"])
+            rk_last = int(rec_last["rank"])
+            pt_color = (
+                "#15803d"
+                if pt_last > 0
+                else ("#b91c1c" if pt_last < 0 else "#334155")
+            )
+            last_pt_html = (
+                f'<div style="font-size:0.78rem;font-weight:700;color:{pt_color};margin-top:0.15rem;">'
+                f"{rk_last}位 ／ {pt_last:+d}pt</div>"
+            )
+        else:
+            last_pt_html = (
+                '<div style="font-size:0.74rem;color:#64748b;margin-top:0.15rem;">pt: —</div>'
+            )
+
         with grid_cells[3]:
             st.markdown(
                 f"""
                 <div style="border: 1px solid rgba(49, 51, 63, 0.2); border-radius: 0.5rem; padding: 0.45rem 0.65rem; background-color: #f8fafc; margin-bottom: 0.35rem;">
                     <div style="font-size: 0.78rem; color: #475569; margin-bottom: 0.15rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{last_one}（自動）</div>
                     <div style="font-size: 1.05rem; font-weight: 700; color: #0f172a; line-height: 1.25;">{rem_100}</div>
+                    {last_pt_html}
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -1573,6 +1704,7 @@ def render_game_page(ctx: dict):
                     key=f"score_100_{scope_tag}_{p}",
                 )
                 scores_100[p] = int(val) if val is not None else 0
+                _render_inline_pt_badge(rt_map, p)
 
     scores = {p: int(v) * 100 for p, v in scores_100.items()}
     total_100 = sum(scores_100.values())
