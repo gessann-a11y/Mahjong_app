@@ -408,41 +408,89 @@ def render_win_page(ctx: dict):
 
     dora_names = ["ドラ"]
 
-    st.markdown('<div id="win-page-scope"></div>', unsafe_allow_html=True)
     st.markdown(
         """
         <style>
-        /* PC・広画面はStreamlit標準のまま（タイトル・メニューは隠さない） */
-        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCheckbox"] label p {
+        .block-container {
+            padding-top: 0.45rem !important;
+            padding-bottom: 10.5rem !important;
+            padding-left: 0.45rem !important;
+            padding-right: 0.45rem !important;
+            max-width: 100% !important;
+        }
+        div[data-testid="stVerticalBlock"] > div {
+            gap: 0.08rem !important;
+        }
+        div[data-testid="stHorizontalBlock"] {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: stretch !important;
+            gap: 0.35rem !important;
+        }
+        div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
+            flex: 1 1 0 !important;
+            min-width: 0 !important;
+            width: auto !important;
+        }
+        div[data-testid="stCheckbox"] label,
+        div[data-testid="stRadio"] label,
+        div[data-testid="stSegmentedControl"] button {
             font-size: 0.74rem !important;
+            line-height: 1.1 !important;
+        }
+        div[data-testid="stCheckbox"] label {
+            margin-bottom: 0px !important;
+            padding-top: 0px !important;
+            padding-bottom: 0px !important;
+        }
+        div[data-testid="stCheckbox"] label p {
             white-space: nowrap !important;
             overflow: hidden !important;
             text-overflow: ellipsis !important;
+            font-size: 0.74rem !important;
         }
-        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCheckbox"] input:disabled + div,
-        div[data-testid="stVerticalBlock"]:has(#win-page-scope) div[data-testid="stCheckbox"] label:has(input:disabled) {
+        div[data-testid="stCheckbox"] input:disabled + div,
+        div[data-testid="stCheckbox"] label:has(input:disabled) {
             opacity: 0.38 !important;
             color: #9ca3af !important;
             cursor: not-allowed !important;
         }
-
-        /* スマホ幅（640px以下）だけ役一覧を3列維持 */
-        @media (max-width: 640px) {
-            div[data-testid="stElementContainer"]:has(.win-yaku-3col-anchor) + div[data-testid="stHorizontalBlock"] {
-                display: flex !important;
-                flex-direction: row !important;
-                flex-wrap: nowrap !important;
-                align-items: flex-start !important;
-                gap: 0.25rem !important;
-            }
-            div[data-testid="stElementContainer"]:has(.win-yaku-3col-anchor) + div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
-                flex: 1 1 0 !important;
-                min-width: 0 !important;
-                width: 33.333% !important;
-            }
+        div[data-testid="stSegmentedControl"] {
+            min-height: 1.65rem !important;
         }
-
-        /* 下部固定バー（和了を保存） */
+        div[data-testid="stSegmentedControl"] button {
+            padding-top: 0.1rem !important;
+            padding-bottom: 0.1rem !important;
+            padding-left: 0.22rem !important;
+            padding-right: 0.22rem !important;
+            min-height: 1.55rem !important;
+            min-width: 0 !important;
+        }
+        div[data-testid="stSegmentedControl"] button:disabled {
+            opacity: 0.38 !important;
+            background-color: #e5e7eb !important;
+            color: #6b7280 !important;
+            cursor: not-allowed !important;
+        }
+        div[data-testid="stCheckbox"] {
+            min-height: 1.25rem !important;
+        }
+        div[data-testid="stCaptionContainer"] p {
+            margin-top: 0px !important;
+            margin-bottom: 0px !important;
+            line-height: 1.15 !important;
+            font-size: 0.7rem !important;
+        }
+        hr {
+            margin-top: 0.2rem !important;
+            margin-bottom: 0.2rem !important;
+        }
+        h3 {
+            margin-top: 0.1rem !important;
+            margin-bottom: 0.15rem !important;
+            font-size: 0.92rem !important;
+        }
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) {
             position: fixed !important;
             left: 0 !important;
@@ -450,9 +498,21 @@ def render_win_page(ctx: dict):
             bottom: 3.6rem !important;
             z-index: 999 !important;
             background-color: #ffffff !important;
-            padding: 0.35rem 0.65rem !important;
+            padding: 0.35rem 0.65rem 0.35rem 0.65rem !important;
+            height: auto !important;
+            min-height: 2.5rem !important;
+            max-height: none !important;
+            overflow: visible !important;
             border-top: 1px solid rgba(49, 51, 63, 0.25);
             box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.08);
+        }
+        div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) > div,
+        div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) [data-testid="stMarkdownContainer"] {
+            background-color: #ffffff !important;
+            height: auto !important;
+            min-height: 2.1rem !important;
+            max-height: none !important;
+            overflow: visible !important;
         }
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) + div[data-testid="stElementContainer"] {
             position: fixed !important;
@@ -467,8 +527,15 @@ def render_win_page(ctx: dict):
             display: block !important;
             font-size: 0.72rem !important;
             line-height: 1.3 !important;
+            height: auto !important;
+            min-height: 2.0rem !important;
+            max-height: none !important;
             color: #111827 !important;
             background-color: #ffffff !important;
+            white-space: normal !important;
+            overflow-wrap: anywhere !important;
+            word-break: break-word !important;
+            overflow: visible !important;
         }
         .win-live-score-line {
             display: block !important;
@@ -481,7 +548,7 @@ def render_win_page(ctx: dict):
         """,
         unsafe_allow_html=True,
     )
-    
+
     st.subheader("和了登録")
     render_latest_data_sync_bar(ctx, "win_page")
 
@@ -943,7 +1010,6 @@ def render_win_page(ctx: dict):
     han2_col_items = _dedupe_preserve_order(han2_col_items)
     han3_plus_col_items = _dedupe_preserve_order(han3_plus_col_items)
 
-    st.markdown('<span class="win-yaku-3col-anchor"></span>', unsafe_allow_html=True)
     col1, col2, col3 = st.columns(3)
     with col1:
         st.caption("1ハン")
@@ -1017,10 +1083,6 @@ def render_win_page(ctx: dict):
                 continue
 
             with st.expander(f"{cat_name}（{len(target)}）", expanded=False):
-                st.markdown(
-                    '<span class="win-yaku-3col-anchor"></span>',
-                    unsafe_allow_html=True,
-                )
                 cat_cols = st.columns(3)
                 rendered_in_cat: set[str] = set()
                 for i, (_, row) in enumerate(target.iterrows()):
