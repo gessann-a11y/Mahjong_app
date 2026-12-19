@@ -132,16 +132,20 @@ st.markdown(
         color: inherit;
         letter-spacing: 0.03em;
     }
+    /* キャプションとメニュー間の余白を詰める */
     div[data-testid="stCaptionContainer"] {
+        margin-top: -0.45rem !important;
+        margin-bottom: -0.35rem !important;
+    }
+    /* メニュー行（segmented_control / pills / 折り返しボタン群）の縦間隔を詰める */
+    div[data-testid="stSegmentedControl"],
+    div[data-testid="stButtonGroup"] {
         margin-top: -0.35rem !important;
-        margin-bottom: 0.1rem !important;
+        margin-bottom: -0.35rem !important;
     }
-    div[data-testid="stVerticalBlock"]:has(div[data-testid="stSegmentedControl"]) {
-        gap: 0.25rem !important;
-    }
-    div[data-testid="stElementContainer"]:has(div[data-testid="stSegmentedControl"]) {
-        margin-top: -0.3rem !important;
-        margin-bottom: -0.3rem !important;
+    /* タイトル〜メニュー付近の縦ブロックの gap を少し縮める */
+    section.main div[data-testid="stVerticalBlock"] > div[data-testid="stElementContainer"] {
+        margin-bottom: -0.25rem !important;
     }
     </style>
     <div class="shukan-chunen-title" aria-label="習慣中年雀譜">
@@ -151,7 +155,6 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-st.caption(f"対局/成績管理・AI分析 ｜ 接続先: {active_book}")
 
 MENU_ROWS = [
     ["雀士登録"],
