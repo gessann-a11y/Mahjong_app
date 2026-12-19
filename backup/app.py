@@ -143,10 +143,9 @@ st.markdown(
 st.caption(f"対局/成績管理・AI分析 ｜ 接続先: {active_book}")
 
 MENU_ROWS = [
-    ["雀士登録", "対局日管理"],
-    ["半荘結果登録", "和了登録"],
-    ["本日の結果", "闘牌データ分析"],
-    ["点数早見表"],
+    ["雀士登録"],
+    ["対局登録", "和了登録", "半荘結果登録"],
+    ["本日の結果", "闘牌データ分析", "点数早見表"],
 ]
 MENU_PAGES = [item for row in MENU_ROWS for item in row]
 
@@ -193,21 +192,37 @@ def calc_points(
     rank_order: list[str],
     attacker: str | None = None,
     tobi_awarded_count: int = 0,
+    tobi_exempt_players: set[str] | list[str] | tuple[str, ...] | None = None,
 ) -> list[dict]:
+    exempt_set = {str(p).strip() for p in (tobi_exempt_players or []) if str(p).strip()}
+
     try:
         raw_rows = _db_calc_points(
             scores,
             rank_order,
             attacker,
             tobi_awarded_count=tobi_awarded_count,
+            tobi_exempt_players=exempt_set,
         )
         if _has_valid_point_rows(raw_rows, len(scores)):
             return raw_rows
     except TypeError:
         try:
-            raw_rows = _db_calc_points(scores, rank_order, attacker)
+            raw_rows = _db_calc_points(
+                scores,
+                rank_order,
+                attacker,
+                tobi_awarded_count=tobi_awarded_count,
+            )
             if _has_valid_point_rows(raw_rows, len(scores)):
                 return raw_rows
+        except TypeError:
+            try:
+                raw_rows = _db_calc_points(scores, rank_order, attacker)
+                if _has_valid_point_rows(raw_rows, len(scores)):
+                    return raw_rows
+            except Exception:
+                pass
         except Exception:
             pass
     except Exception:
@@ -252,13 +267,17 @@ def calc_points(
         }
     )
 
-    tobi_players = [r["player"] for r in rows_out if int(r["score"]) < 0]
-    if tobi_players:
+    tobi_penalty_players = [
+        r["player"]
+        for r in rows_out
+        if int(r["score"]) < 0 and r["player"] not in exempt_set
+    ]
+    if tobi_penalty_players:
         for r in rows_out:
-            if r["player"] in tobi_players:
+            if r["player"] in tobi_penalty_players:
                 r["point"] = int(r["point"]) - int(TOBI_PENALTY)
         if attacker and attacker in {r["player"] for r in rows_out}:
-            award_cnt = max(0, min(int(tobi_awarded_count), len(tobi_players)))
+            award_cnt = max(0, min(int(tobi_awarded_count), len(tobi_penalty_players)))
             if award_cnt > 0:
                 for r in rows_out:
                     if r["player"] == attacker:
@@ -1510,7 +1529,7 @@ ctx = {
 
 if page == "雀士登録":
     render_player_page(ctx)
-elif page == "対局日管理":
+elif page == "対局登録":
     render_session_page(ctx)
 elif page == "半荘結果登録":
     render_game_page(ctx)

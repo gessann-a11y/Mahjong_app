@@ -1,3 +1,4 @@
+from collections import Counter
 import inspect
 import random
 import re
@@ -206,10 +207,117 @@ def _extract_year_from_date(raw_date: str) -> str | None:
     return None
 
 
+def _extract_all_wins_for_furikomi(ctx: dict) -> list[dict]:
+    all_data = ctx.get("all_data") or {}
+    wins: list[dict] = []
+
+    for row in all_data.get("win_events", [])[1:]:
+        if len(row) >= 5:
+            winner = str(row[1]).strip()
+            win_type = str(row[3]).strip()
+            loser = str(row[4]).strip()
+            if winner:
+                wins.append(
+                    {
+                        "player": winner,
+                        "win_type": win_type,
+                        "loser": loser,
+                    }
+                )
+
+    if wins:
+        return wins
+
+    parse_recent_wins = ctx.get("parse_recent_wins")
+    if callable(parse_recent_wins):
+        try:
+            recent = parse_recent_wins(all_data, limit=9999)
+            if isinstance(recent, list):
+                return recent
+        except Exception:
+            pass
+    return []
+
+
+def calc_furikomi_relations(wins: list[dict], target_player: str) -> dict:
+    """
+    target_player 基準の放銃関係を返す。
+    - furikomi_to: よく振り込む人（target_player が放銃したときの和了者）
+    - furikomi_from: よく振り込んでくれる人（target_player が和了したときの放銃者）
+    """
+    target = str(target_player or "").strip()
+    furikomi_to = Counter()
+    furikomi_from = Counter()
+
+    for w in wins or []:
+        if str(w.get("win_type", "")).strip() != "ロン":
+            continue
+        winner = str(w.get("player", "")).strip()
+        loser = str(w.get("loser", "")).strip()
+        if not winner or not loser or loser in {"ツモ", "なし", "不明", "nan", "None"}:
+            continue
+
+        if winner == target:
+            furikomi_from[loser] += 1
+        if loser == target:
+            furikomi_to[winner] += 1
+
+    return {
+        "furikomi_to": furikomi_to.most_common(),
+        "furikomi_from": furikomi_from.most_common(),
+        "total_furikomi_to": sum(furikomi_to.values()),
+        "total_furikomi_from": sum(furikomi_from.values()),
+    }
+
+
+def _format_top_furikomi(
+    items: list[tuple[str, int]], total: int, limit: int = 3
+) -> str:
+    if not items or total <= 0:
+        return "データなし"
+    parts = []
+    for name, cnt in items[:limit]:
+        pct = round(cnt / total * 100)
+        parts.append(f"{name}（{cnt}回・{pct}%）")
+    return " / ".join(parts)
+
+
+def render_personal_furikomi_summary(wins: list[dict], target_player: str) -> dict:
+    rel = calc_furikomi_relations(wins, target_player)
+    st.markdown("**放銃傾向（ロン集計）**")
+    c1, c2 = st.columns(2)
+    with c1:
+        top_name, top_cnt = (
+            rel["furikomi_to"][0] if rel["furikomi_to"] else ("—", 0)
+        )
+        st.metric(
+            "よく振り込む人",
+            top_name,
+            delta=f"{top_cnt}回" if top_cnt else None,
+            delta_color="off",
+        )
+        st.caption(
+            _format_top_furikomi(rel["furikomi_to"], rel["total_furikomi_to"])
+        )
+    with c2:
+        top_name, top_cnt = (
+            rel["furikomi_from"][0] if rel["furikomi_from"] else ("—", 0)
+        )
+        st.metric(
+            "よく振り込んでくれる人",
+            top_name,
+            delta=f"{top_cnt}回" if top_cnt else None,
+            delta_color="off",
+        )
+        st.caption(
+            _format_top_furikomi(rel["furikomi_from"], rel["total_furikomi_from"])
+        )
+    return rel
+
+
 def _collect_player_yearly_and_rival_stats(
     all_data: dict, target_player: str
 ) -> dict:
-    # 1. game_id -> session_id, session_id -> year
     session_year_map: dict[str, str] = {}
     session_date_map: dict[str, str] = {}
     for row in all_data.get("sessions", [])[1:]:
@@ -230,7 +338,6 @@ def _collect_player_yearly_and_rival_stats(
             if gid:
                 game_session_map[gid] = sid
 
-    # 2. game_results 集計（年別pt・対戦相手別差pt）
     game_results_by_gid: dict[str, dict[str, float]] = {}
     game_pt_by_player: dict[str, float] = {}
     game_dates_present: set[str] = set()
@@ -261,7 +368,6 @@ def _collect_player_yearly_and_rival_stats(
                 yr = session_year_map.get(sid) or "不明"
                 yearly_pt_from_games[yr] = yearly_pt_from_games.get(yr, 0.0) + pt_f
 
-    # 3. daily_summaries 集計（game_results がない日の補完用）
     yearly_pt_from_daily: dict[str, float] = {}
     daily_supplement_total = 0.0
     for row in all_data.get("daily_summaries", [])[1:]:
@@ -277,7 +383,6 @@ def _collect_player_yearly_and_rival_stats(
                 daily_supplement_total += pt_f
                 yearly_pt_from_daily[yr] = yearly_pt_from_daily.get(yr, 0.0) + pt_f
 
-    # 年別累計pt（game_results + 補完daily_summaries）
     all_years = sorted(
         set(yearly_pt_from_games.keys()) | set(yearly_pt_from_daily.keys()),
         reverse=True,
@@ -289,7 +394,6 @@ def _collect_player_yearly_and_rival_stats(
 
     total_pt = sum(game_pt_by_player.values()) + daily_supplement_total
 
-    # 4. 得意な相手 / 苦手な相手（同卓での自分pt - 相手pt）
     rival_stats: dict[str, dict] = {}
     for gid, p_map in game_results_by_gid.items():
         if target_player not in p_map:
@@ -496,6 +600,7 @@ def _render_player_ai_analysis(
     target_player: str,
     base_metrics: dict,
     win_summary: dict,
+    furikomi_rel: dict,
 ):
     analyze_fn = ctx.get("analyze_play_style_with_ai")
     active_book = ctx.get("active_book", "")
@@ -555,6 +660,8 @@ def _render_player_ai_analysis(
             "年ごとの累計pt": base_metrics.get("yearly_rows", []),
             "得意な相手": base_metrics.get("favorite_rivals", [])[:5],
             "苦手な相手": base_metrics.get("tough_rivals", [])[:5],
+            "よく振り込む人": furikomi_rel.get("furikomi_to", [])[:5],
+            "よく振り込んでくれる人": furikomi_rel.get("furikomi_from", [])[:5],
             "役別回数上位": yaku_top,
             "詳細指標": base_metrics.get("extra_items", {}),
         }
@@ -708,7 +815,6 @@ def _render_player_personal_stats(ctx: dict, target_player: str):
         else "—",
     )
 
-    # 年ごとの累計pt
     st.markdown("**年ごとの累計pt**")
     if collected["yearly_rows"]:
         yr_df = pd.DataFrame(collected["yearly_rows"])
@@ -717,7 +823,6 @@ def _render_player_personal_stats(ctx: dict, target_player: str):
     else:
         st.caption("年別集計できる対局データがありません。")
 
-    # 得意な相手 / 苦手な相手
     st.markdown("**得意な相手・苦手な相手（同卓差pt）**")
     fav_col, tough_col = st.columns(2)
     with fav_col:
@@ -739,9 +844,14 @@ def _render_player_personal_stats(ctx: dict, target_player: str):
         else:
             st.caption("該当データなし")
 
+    wins_for_furikomi = _extract_all_wins_for_furikomi(ctx)
+    furikomi_rel = render_personal_furikomi_summary(wins_for_furikomi, target_player)
+
     win_summary = _collect_player_win_and_yaku_data(all_data, target_player)
     _render_player_win_and_yaku_summary(ctx, target_player, win_summary)
-    _render_player_ai_analysis(ctx, target_player, base_metrics, win_summary)
+    _render_player_ai_analysis(
+        ctx, target_player, base_metrics, win_summary, furikomi_rel
+    )
 
 
 def render_player_page(ctx: dict):
@@ -963,7 +1073,7 @@ def render_session_page(ctx: dict):
     get_table_assignments_fn = ctx.get("get_session_table_assignments")
     set_table_assignments_fn = ctx.get("set_session_table_assignments")
 
-    st.header("対局日管理")
+    st.header("対局登録")
 
     st.info(f"今日の対局日（JST）: {today_str}")
 
@@ -1122,6 +1232,28 @@ def render_session_page(ctx: dict):
                     st.rerun()
     else:
         st.caption("対局日がまだありません。上のボタンから作成してください。")
+
+
+def _render_inline_pt_badge(rt_map: dict[str, dict], player_name: str):
+    rec = rt_map.get(player_name)
+    if rec is None:
+        st.markdown(
+            '<div style="font-size:0.74rem;color:#64748b;margin:-0.25rem 0 0.45rem 0.1rem;">pt: —</div>',
+            unsafe_allow_html=True,
+        )
+        return
+    pt_val = int(rec["point"])
+    rk_val = int(rec["rank"])
+    color = (
+        "#15803d"
+        if pt_val > 0
+        else ("#b91c1c" if pt_val < 0 else "#334155")
+    )
+    st.markdown(
+        f'<div style="font-size:0.78rem;font-weight:700;color:{color};margin:-0.25rem 0 0.45rem 0.1rem;">'
+        f"{rk_val}位 ／ {pt_val:+d}pt</div>",
+        unsafe_allow_html=True,
+    )
 
 
 def render_game_page(ctx: dict):
@@ -1312,7 +1444,7 @@ def render_game_page(ctx: dict):
         pool = base_pool
 
     if len(pool) < 4:
-        st.warning("「対局日管理」で参加者を4人以上登録してください")
+        st.warning("「対局登録」で参加者を4人以上登録してください")
         st.stop()
 
     scope_tag = (
@@ -1402,6 +1534,96 @@ def render_game_page(ctx: dict):
         if key not in st.session_state:
             st.session_state[key] = None
 
+    # 各入力欄の直下に出すリアルタイムptを先に算出
+    provisional_scores_100: dict[str, int] = {}
+    has_any_score_input = False
+    if auto_last:
+        for p in players[:3]:
+            raw_v = st.session_state.get(f"score_100_{scope_tag}_{p}")
+            if raw_v is not None:
+                has_any_score_input = True
+            provisional_scores_100[p] = int(raw_v) if raw_v is not None else 0
+        provisional_scores_100[players[3]] = int(
+            1000 - sum(provisional_scores_100.values())
+        )
+    else:
+        for p in players:
+            raw_v = st.session_state.get(f"score_100_{scope_tag}_{p}")
+            if raw_v is not None:
+                has_any_score_input = True
+            provisional_scores_100[p] = int(raw_v) if raw_v is not None else 0
+
+    provisional_scores = {p: v * 100 for p, v in provisional_scores_100.items()}
+    rt_map: dict[str, dict] = {}
+    if has_any_score_input and sum(provisional_scores.values()) == 100000:
+        rt_rank_order = [
+            p
+            for p, _ in sorted(
+                provisional_scores.items(), key=lambda x: x[1], reverse=True
+            )
+        ]
+        rt_tobi_players = [p for p, s in provisional_scores.items() if s < 0]
+        rt_attacker = None
+        rt_tobi_awarded_count = 0
+        no_award_key = f"tobi_no_award_{scope_tag}"
+        no_award_vals = st.session_state.get(no_award_key) or []
+        if rt_tobi_players:
+            rt_candidates = [
+                p for p in players if p not in rt_tobi_players
+            ]
+            if rt_candidates:
+                atk_key = f"tobi_attacker_{scope_tag}"
+                rt_attacker = (
+                    st.session_state.get(atk_key)
+                    if st.session_state.get(atk_key) in rt_candidates
+                    else rt_candidates[0]
+                )
+                rt_tobi_awarded_count = sum(
+                    1 for p in rt_tobi_players if p not in no_award_vals
+                )
+
+        rt_groups: dict[int, list[str]] = {}
+        for p, s in provisional_scores.items():
+            rt_groups.setdefault(s, []).append(p)
+        for s, members in rt_groups.items():
+            if len(members) >= 2:
+                tie_key = f"tie_order_{scope_tag}_{s}"
+                chosen_order = [
+                    m
+                    for m in (st.session_state.get(tie_key) or [])
+                    if m in members
+                ]
+                ordered_group = chosen_order + [
+                    m for m in members if m not in chosen_order
+                ]
+                pos_list = sorted(
+                    rt_rank_order.index(m)
+                    for m in members
+                    if m in rt_rank_order
+                )
+                for idx_r, m in zip(pos_list, ordered_group):
+                    rt_rank_order[idx_r] = m
+
+        try:
+            for r in calc_points(
+                provisional_scores,
+                rt_rank_order,
+                rt_attacker,
+                tobi_awarded_count=rt_tobi_awarded_count,
+                tobi_exempt_players=no_award_vals,
+            ):
+                p_name = r["player"]
+                pt_val = int(r["point"])
+                if st.session_state.get(f"pt_manual_mode_{scope_tag}"):
+                    ov_val = st.session_state.get(
+                        f"pt_override_{scope_tag}_{p_name}"
+                    )
+                    if ov_val is not None:
+                        pt_val = int(ov_val)
+                rt_map[p_name] = {**r, "point": pt_val}
+        except Exception:
+            rt_map = {}
+
     scores_100: dict[str, int] = {}
     grid_row_1 = st.columns(2, gap="small")
     with grid_row_1[0]:
@@ -1432,15 +1654,35 @@ def render_game_page(ctx: dict):
                     key=f"score_100_{scope_tag}_{p}",
                 )
                 scores_100[p] = int(val) if val is not None else 0
+                _render_inline_pt_badge(rt_map, p)
 
         rem_100 = int(1000 - sum(scores_100.values()))
         scores_100[last_one] = rem_100
+        rec_last = rt_map.get(last_one)
+        if rec_last is not None:
+            pt_last = int(rec_last["point"])
+            rk_last = int(rec_last["rank"])
+            pt_color = (
+                "#15803d"
+                if pt_last > 0
+                else ("#b91c1c" if pt_last < 0 else "#334155")
+            )
+            last_pt_html = (
+                f'<div style="font-size:0.78rem;font-weight:700;color:{pt_color};margin-top:0.15rem;">'
+                f"{rk_last}位 ／ {pt_last:+d}pt</div>"
+            )
+        else:
+            last_pt_html = (
+                '<div style="font-size:0.74rem;color:#64748b;margin-top:0.15rem;">pt: —</div>'
+            )
+
         with grid_cells[3]:
             st.markdown(
                 f"""
                 <div style="border: 1px solid rgba(49, 51, 63, 0.2); border-radius: 0.5rem; padding: 0.45rem 0.65rem; background-color: #f8fafc; margin-bottom: 0.35rem;">
                     <div style="font-size: 0.78rem; color: #475569; margin-bottom: 0.15rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{last_one}（自動）</div>
                     <div style="font-size: 1.05rem; font-weight: 700; color: #0f172a; line-height: 1.25;">{rem_100}</div>
+                    {last_pt_html}
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -1463,6 +1705,7 @@ def render_game_page(ctx: dict):
                     key=f"score_100_{scope_tag}_{p}",
                 )
                 scores_100[p] = int(val) if val is not None else 0
+                _render_inline_pt_badge(rt_map, p)
 
     scores = {p: int(v) * 100 for p, v in scores_100.items()}
     total_100 = sum(scores_100.values())
@@ -1476,6 +1719,7 @@ def render_game_page(ctx: dict):
     tobi_players = [p for p, s in scores.items() if s < 0]
     attacker = None
     tobi_awarded_count = 0
+    no_award_players: list[str] = []
 
     if tobi_players:
         st.warning(
@@ -1530,7 +1774,6 @@ def render_game_page(ctx: dict):
 
     computed_results: list[dict] = []
     final_results: list[dict] = []
-    preview_rows: list[dict] = []
     is_valid_100k = sum(scores.values()) == 100000
 
     if is_valid_100k:
@@ -1539,6 +1782,7 @@ def render_game_page(ctx: dict):
             rank_order,
             attacker,
             tobi_awarded_count=tobi_awarded_count,
+            tobi_exempt_players=no_award_players,
         )
 
         manual_pt_mode = st.checkbox(
@@ -1589,34 +1833,6 @@ def render_game_page(ctx: dict):
         else:
             final_results = computed_results
 
-        preview_rows = [
-            {
-                "順位": r["rank"],
-                "雀士": r["player"],
-                "素点": f"{r['score']:,}",
-                "pt": f"{int(r['point']):+d}",
-            }
-            for r in final_results
-        ]
-    else:
-        for idx, p_name in enumerate(rank_order, start=1):
-            sc_val = int(scores[p_name])
-            preview_rows.append(
-                {
-                    "順位": idx,
-                    "雀士": p_name,
-                    "素点": f"{sc_val:,}",
-                    "pt": "—",
-                }
-            )
-
-    st.markdown("**計算プレビュー（順位・pt）**")
-    if not is_valid_100k:
-        st.caption(
-            f"現在の入力値（合計 {total_100} / 1000）を反映中。合計1000になるとptを計算します。"
-        )
-    st.dataframe(pd.DataFrame(preview_rows), hide_index=True, width="stretch")
-
     if st.button(
         "半荘を保存",
         type="primary",
@@ -1636,6 +1852,7 @@ def render_game_page(ctx: dict):
                     rank_order,
                     attacker,
                     tobi_awarded_count=tobi_awarded_count,
+                    tobi_exempt_players=no_award_players,
                 )
             )
             wrote_ok = False

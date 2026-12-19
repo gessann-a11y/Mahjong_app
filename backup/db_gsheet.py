@@ -690,9 +690,16 @@ def calc_points(
     attacker=None,
     uma=None,
     tobi_awarded_count: int | None = None,
+    tobi_exempt_players=None,
 ):
     if uma is None:
         uma = DEFAULT_UMA
+
+    exempt_set = {
+        str(p).strip()
+        for p in (tobi_exempt_players or [])
+        if str(p).strip()
+    }
 
     if rank_order:
         items = [(player, scores[player]) for player in rank_order]
@@ -737,17 +744,21 @@ def calc_points(
         }
     )
 
-    tobi_players = [row["player"] for row in results if row["score"] < 0]
-    if tobi_players:
+    tobi_penalty_players = [
+        row["player"]
+        for row in results
+        if int(row["score"]) < 0 and str(row["player"]).strip() not in exempt_set
+    ]
+    if tobi_penalty_players:
         for row in results:
-            if row["player"] in tobi_players:
+            if row["player"] in tobi_penalty_players:
                 row["point"] -= TOBI_PENALTY
 
         if attacker and attacker in {row["player"] for row in results}:
             award_cnt = (
-                len(tobi_players)
+                len(tobi_penalty_players)
                 if tobi_awarded_count is None
-                else max(0, min(int(tobi_awarded_count), len(tobi_players)))
+                else max(0, min(int(tobi_awarded_count), len(tobi_penalty_players)))
             )
             if award_cnt > 0:
                 for row in results:

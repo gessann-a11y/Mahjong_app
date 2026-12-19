@@ -1565,6 +1565,8 @@ def render_game_page(ctx: dict):
         rt_tobi_players = [p for p, s in provisional_scores.items() if s < 0]
         rt_attacker = None
         rt_tobi_awarded_count = 0
+        no_award_key = f"tobi_no_award_{scope_tag}"
+        no_award_vals = st.session_state.get(no_award_key) or []
         if rt_tobi_players:
             rt_candidates = [
                 p for p in players if p not in rt_tobi_players
@@ -1576,8 +1578,6 @@ def render_game_page(ctx: dict):
                     if st.session_state.get(atk_key) in rt_candidates
                     else rt_candidates[0]
                 )
-                no_award_key = f"tobi_no_award_{scope_tag}"
-                no_award_vals = st.session_state.get(no_award_key) or []
                 rt_tobi_awarded_count = sum(
                     1 for p in rt_tobi_players if p not in no_award_vals
                 )
@@ -1610,6 +1610,7 @@ def render_game_page(ctx: dict):
                 rt_rank_order,
                 rt_attacker,
                 tobi_awarded_count=rt_tobi_awarded_count,
+                tobi_exempt_players=no_award_vals,
             ):
                 p_name = r["player"]
                 pt_val = int(r["point"])
@@ -1718,6 +1719,7 @@ def render_game_page(ctx: dict):
     tobi_players = [p for p, s in scores.items() if s < 0]
     attacker = None
     tobi_awarded_count = 0
+    no_award_players: list[str] = []
 
     if tobi_players:
         st.warning(
@@ -1780,6 +1782,7 @@ def render_game_page(ctx: dict):
             rank_order,
             attacker,
             tobi_awarded_count=tobi_awarded_count,
+            tobi_exempt_players=no_award_players,
         )
 
         manual_pt_mode = st.checkbox(
@@ -1849,6 +1852,7 @@ def render_game_page(ctx: dict):
                     rank_order,
                     attacker,
                     tobi_awarded_count=tobi_awarded_count,
+                    tobi_exempt_players=no_award_players,
                 )
             )
             wrote_ok = False
