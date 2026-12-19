@@ -117,8 +117,8 @@ st.markdown(
         display: flex;
         align-items: baseline;
         gap: 0.35rem;
-        margin: 0 0 0.05rem 0;
-        line-height: 1.05;
+        margin: 0 0 0.3rem 0;
+        line-height: 1.15;
     }
     .shukan-chunen-prefix {
         font-size: 0.85rem;
@@ -132,21 +132,24 @@ st.markdown(
         color: inherit;
         letter-spacing: 0.03em;
     }
-    /* キャプションとメニュー間の余白を詰める */
+    /* キャプションとメニュー間の余白はプラス〜0で安全に保つ */
     div[data-testid="stCaptionContainer"] {
-        margin-top: -0.45rem !important;
-        margin-bottom: -0.35rem !important;
+        margin-top: 0 !important;
+        margin-bottom: 0.25rem !important;
     }
-    /* メニュー行（segmented_control / pills / 折り返しボタン群）の縦間隔を詰める */
-    div[data-testid="stSegmentedControl"],
-    div[data-testid="stButtonGroup"] {
-        margin-top: -0.35rem !important;
-        margin-bottom: -0.35rem !important;
+    /* メニューのセグメントボタン自体の高さを抑える（文字切れ防止のため適度な下限） */
+    div[data-testid="stSegmentedControl"] {
+        margin-top: 0.15rem !important;
+        margin-bottom: 0.25rem !important;
     }
-    /* タイトル〜メニュー付近の縦ブロックの gap を少し縮める */
-    /*section.main div[data-testid="stVerticalBlock"] > div[data-testid="stElementContainer"] {*/
-    /*    margin-bottom: -0.25rem !important; */
-    /*}*/
+    div[data-testid="stSegmentedControl"] button,
+    div[data-testid="stSegmentedControl"] [role="radio"] {
+        min-height: 1.75rem !important;
+        height: auto !important;
+        padding-top: 0.18rem !important;
+        padding-bottom: 0.18rem !important;
+        line-height: 1.2 !important;
+    }
     </style>
     <div class="shukan-chunen-title" aria-label="習慣中年雀譜">
         <span class="shukan-chunen-prefix">🀄 習慣中年</span>
@@ -155,7 +158,6 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-
 MENU_ROWS = [
     ["雀士登録"],
     ["対局登録", "和了登録", "半荘結果登録"],
