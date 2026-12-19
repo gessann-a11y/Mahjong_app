@@ -144,9 +144,9 @@ st.markdown(
         margin-bottom: -0.35rem !important;
     }
     /* タイトル〜メニュー付近の縦ブロックの gap を少し縮める */
-    /*section.main div[data-testid="stVerticalBlock"] > div[data-testid="stElementContainer"] {
-    /*    margin-bottom: -0.25rem !important;
-    }
+    /*section.main div[data-testid="stVerticalBlock"] > div[data-testid="stElementContainer"] {*/
+    /*    margin-bottom: -0.25rem !important; */
+    /*}*/
     </style>
     <div class="shukan-chunen-title" aria-label="習慣中年雀譜">
         <span class="shukan-chunen-prefix">🀄 習慣中年</span>
