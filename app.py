@@ -132,16 +132,6 @@ st.markdown(
         color: inherit;
         letter-spacing: 0.03em;
     }
-    /* メニューボタン（3段）の縦ピッチだけを詰める */
-    div[data-testid="stSegmentedControl"],
-    div[data-testid="stButtonGroup"] {
-        margin-top: -0.35rem !important;
-        margin-bottom: -0.35rem !important;
-    }
-    div[data-testid="stSegmentedControl"] > div,
-    div[data-testid="stButtonGroup"] > div {
-        row-gap: 0.15rem !important;
-    }
     </style>
     <div class="shukan-chunen-title" aria-label="習慣中年雀譜">
         <span class="shukan-chunen-prefix">🀄 習慣中年</span>
