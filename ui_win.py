@@ -480,6 +480,26 @@ def render_win_page(ctx: dict):
             font-size: 0.92rem !important;
         }
 
+        /* 役一覧（1ハン/2ハン/3ハン以上・expander内）だけスマホでも3列を維持 */
+        div[data-testid="stElementContainer"]:has(.win-yaku-3col-anchor) + div[data-testid="stHorizontalBlock"] {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            align-items: flex-start !important;
+            gap: 0.3rem !important;
+        }
+        div[data-testid="stElementContainer"]:has(.win-yaku-3col-anchor) + div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
+            flex: 1 1 0 !important;
+            min-width: 0 !important;
+            width: 33.333% !important;
+        }
+        div[data-testid="stElementContainer"]:has(.win-yaku-3col-anchor) + div[data-testid="stHorizontalBlock"] div[data-testid="stCheckbox"] label p {
+            font-size: 0.72rem !important;
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+        }
+
         /* 下部固定バー（和了を保存）は維持 */
         div[data-testid="stElementContainer"]:has(#sticky-win-submit-anchor) {
             position: fixed !important;
@@ -1000,6 +1020,7 @@ def render_win_page(ctx: dict):
     han2_col_items = _dedupe_preserve_order(han2_col_items)
     han3_plus_col_items = _dedupe_preserve_order(han3_plus_col_items)
 
+    st.markdown('<span class="win-yaku-3col-anchor"></span>', unsafe_allow_html=True)
     col1, col2, col3 = st.columns(3)
     with col1:
         st.caption("1ハン")
@@ -1073,6 +1094,10 @@ def render_win_page(ctx: dict):
                 continue
 
             with st.expander(f"{cat_name}（{len(target)}）", expanded=False):
+                st.markdown(
+                    '<span class="win-yaku-3col-anchor"></span>',
+                    unsafe_allow_html=True,
+                )
                 cat_cols = st.columns(3)
                 rendered_in_cat: set[str] = set()
                 for i, (_, row) in enumerate(target.iterrows()):
