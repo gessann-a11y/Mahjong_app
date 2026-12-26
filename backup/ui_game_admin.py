@@ -8,6 +8,7 @@ import streamlit as st
 
 UNSELECTED_SESSION_LABEL = "— 対局日を選択してください —"
 UNSELECTED_TABLE_LABEL = "— 卓を選択してください —"
+UNSELECTED_ATTACKER_LABEL = "— 選択してください —"
 
 
 def _safe_key(text: str) -> str:
@@ -1335,12 +1336,14 @@ def render_game_page(ctx: dict):
             "auto_last_",
             "del_game_select_",
             "hanchou_table_select_",
+            "hanchou_last_table_name_",
             "roster_sig_",
         )
         for k in list(st.session_state.keys()):
             if any(k.startswith(pfx) for pfx in game_prefixes):
                 st.session_state.pop(k, None)
         st.session_state.pop("confirm_delete_game", None)
+        st.session_state.pop("hanchou_last_session_label", None)
         st.session_state["hanchou_session_select"] = UNSELECTED_SESSION_LABEL
         st.session_state["hanchou_session_keep_unselected"] = True
 
@@ -1370,6 +1373,8 @@ def render_game_page(ctx: dict):
     )
     st.session_state.pop("hanchou_session_cleared_by_end_day", None)
 
+    last_session_label = st.session_state.get("hanchou_last_session_label")
+
     if keep_unselected:
         cur_val = st.session_state.get("hanchou_session_select")
         if cur_val in session_options:
@@ -1381,16 +1386,28 @@ def render_game_page(ctx: dict):
     elif "hanchou_session_select" in st.session_state:
         cur_val = st.session_state["hanchou_session_select"]
         if cur_val in labels:
-            select_idx = labels.index(cur_val)
+            if cur_val == UNSELECTED_SESSION_LABEL and last_session_label in session_options:
+                st.session_state["hanchou_session_select"] = last_session_label
+                select_idx = labels.index(last_session_label)
+            else:
+                select_idx = labels.index(cur_val)
         else:
-            st.session_state["hanchou_session_select"] = UNSELECTED_SESSION_LABEL
-            select_idx = 0
+            fallback = (
+                last_session_label
+                if last_session_label in session_options
+                else UNSELECTED_SESSION_LABEL
+            )
+            st.session_state["hanchou_session_select"] = fallback
+            select_idx = labels.index(fallback)
     else:
-        select_idx = (
-            labels.index(default_session_label)
-            if default_session_label in labels
-            else 0
-        )
+        if last_session_label in session_options:
+            fallback = last_session_label
+        elif default_session_label in session_options:
+            fallback = default_session_label
+        else:
+            fallback = UNSELECTED_SESSION_LABEL
+        st.session_state["hanchou_session_select"] = fallback
+        select_idx = labels.index(fallback)
 
     selected_label = st.selectbox(
         "対局日",
@@ -1401,6 +1418,7 @@ def render_game_page(ctx: dict):
 
     if selected_label and selected_label in session_options:
         st.session_state["hanchou_session_keep_unselected"] = False
+        st.session_state["hanchou_last_session_label"] = selected_label
 
     if not selected_label or selected_label == UNSELECTED_SESSION_LABEL:
         st.caption(
@@ -1424,11 +1442,28 @@ def render_game_page(ctx: dict):
     if table_assignments:
         t_names = list(table_assignments.keys())
         t_choices = [UNSELECTED_TABLE_LABEL] + t_names
+        t_key = f"hanchou_table_select_{session_id}"
+        last_table_key = f"hanchou_last_table_name_{session_id}"
+        last_table_val = st.session_state.get(last_table_key)
+
+        if t_key not in st.session_state:
+            if last_table_val in t_names:
+                st.session_state[t_key] = last_table_val
+            else:
+                st.session_state[t_key] = UNSELECTED_TABLE_LABEL
+        elif (
+            st.session_state.get(t_key) == UNSELECTED_TABLE_LABEL
+            and last_table_val in t_names
+        ):
+            st.session_state[t_key] = last_table_val
+
         t_sel = st.selectbox(
             "卓を選択（A卓・B卓…）",
             t_choices,
-            key=f"hanchou_table_select_{session_id}",
+            key=t_key,
         )
+        if t_sel in t_names:
+            st.session_state[last_table_key] = t_sel
         if not t_sel or t_sel == UNSELECTED_TABLE_LABEL:
             st.caption(
                 "現在、卓は未選択状態です。「A卓」「B卓」などから打つ卓を選んでください。"
@@ -1502,6 +1537,8 @@ def render_game_page(ctx: dict):
     ):
         for p in players:
             st.session_state[f"score_100_{scope_tag}_{p}"] = None
+        st.session_state.pop(f"tobi_attacker_{scope_tag}", None)
+        st.session_state.pop(f"tobi_no_award_{scope_tag}", None)
         st.session_state[last_applied_key] = tuple(players)
 
     top_info_col, top_btn_col, reset_btn_col = st.columns([3, 1, 1])
@@ -1573,11 +1610,8 @@ def render_game_page(ctx: dict):
             ]
             if rt_candidates:
                 atk_key = f"tobi_attacker_{scope_tag}"
-                rt_attacker = (
-                    st.session_state.get(atk_key)
-                    if st.session_state.get(atk_key) in rt_candidates
-                    else rt_candidates[0]
-                )
+                raw_atk = st.session_state.get(atk_key)
+                rt_attacker = raw_atk if raw_atk in rt_candidates else None
                 rt_tobi_awarded_count = sum(
                     1 for p in rt_tobi_players if p not in no_award_vals
                 )
@@ -1720,6 +1754,7 @@ def render_game_page(ctx: dict):
     attacker = None
     tobi_awarded_count = 0
     no_award_players: list[str] = []
+    missing_tobi_selection = False
 
     if tobi_players:
         st.warning(
@@ -1728,10 +1763,19 @@ def render_game_page(ctx: dict):
         )
         candidates_attacker = [p for p in players if p not in tobi_players]
         if candidates_attacker:
-            attacker = st.selectbox(
+            atk_options = [UNSELECTED_ATTACKER_LABEL] + candidates_attacker
+            atk_key = f"tobi_attacker_{scope_tag}"
+            if st.session_state.get(atk_key) not in atk_options:
+                st.session_state[atk_key] = UNSELECTED_ATTACKER_LABEL
+            picked_attacker = st.selectbox(
                 "飛ばした雀士",
-                candidates_attacker,
-                key=f"tobi_attacker_{scope_tag}",
+                atk_options,
+                key=atk_key,
+            )
+            attacker = (
+                picked_attacker
+                if picked_attacker in candidates_attacker
+                else None
             )
             no_award_players = st.multiselect(
                 "飛び賞がつかない箱下（ノーテン飛びなど）",
@@ -1740,12 +1784,24 @@ def render_game_page(ctx: dict):
                 key=f"tobi_no_award_{scope_tag}",
                 help="ノーテンで飛んだ場合など、飛ばした側に飛び賞が入らない箱下を選択してください。",
             )
+            missing_tobi_selection = (attacker is None) and (
+                len(no_award_players) == 0
+            )
             tobi_awarded_count = sum(
                 1 for p in tobi_players if p not in no_award_players
             )
-            st.caption(
-                f"飛び賞加算：{attacker} に +{tobi_penalty * tobi_awarded_count}pt（対象 {tobi_awarded_count} / {len(tobi_players)} 人）"
-            )
+            if missing_tobi_selection:
+                st.warning(
+                    "箱下がいるため、「飛ばした雀士」または「飛び賞がつかない箱下」のどちらかを選択してください（未選択のままでは保存できません）。"
+                )
+            elif attacker:
+                st.caption(
+                    f"飛び賞加算：{attacker} に +{tobi_penalty * tobi_awarded_count}pt（対象 {tobi_awarded_count} / {len(tobi_players)} 人）"
+                )
+            else:
+                st.caption(
+                    "飛び賞加算：なし（飛び賞がつかない箱下として処理されます）"
+                )
 
     sorted_players = sorted(scores.items(), key=lambda x: x[1], reverse=True)
     rank_order = [p for p, _ in sorted_players]
@@ -1842,6 +1898,10 @@ def render_game_page(ctx: dict):
         total = sum(scores.values())
         if total != 100000:
             st.error(f"合計点数が {total:,} 点です（100,000点にしてください）")
+        elif missing_tobi_selection:
+            st.error(
+                "箱下がいるため、「飛ばした雀士」または「飛び賞がつかない箱下」を選択してから保存してください。"
+            )
         else:
             st.session_state[saving_game_key] = True
             results = (
@@ -1908,6 +1968,8 @@ def render_game_page(ctx: dict):
 
             st.session_state[saving_game_key] = False
             st.session_state[reset_scores_flag_key] = True
+            st.session_state.pop(f"tobi_attacker_{scope_tag}", None)
+            st.session_state.pop(f"tobi_no_award_{scope_tag}", None)
             for p_name in players:
                 st.session_state.pop(f"pt_override_{scope_tag}_{p_name}", None)
             if wrote_ok:

@@ -453,7 +453,7 @@ def render_win_page(ctx: dict):
         <style>
         .block-container {
             padding-top: 0.45rem !important;
-            padding-bottom: 10.5rem !important;
+            padding-bottom: 11.5rem !important;
             padding-left: 0.45rem !important;
             padding-right: 0.45rem !important;
             max-width: 100% !important;
@@ -576,6 +576,17 @@ def render_win_page(ctx: dict):
             overflow-wrap: anywhere !important;
             word-break: break-word !important;
             overflow: visible !important;
+        }
+        .win-live-notice-line {
+            display: block !important;
+            margin-bottom: 0.18rem !important;
+            padding: 0.12rem 0.35rem !important;
+            border-radius: 0.25rem !important;
+            background-color: #ecfdf5 !important;
+            color: #065f46 !important;
+            font-size: 0.72rem !important;
+            font-weight: 700 !important;
+            border-left: 3px solid #10b981 !important;
         }
         .win-live-score-line {
             display: block !important;
@@ -1329,8 +1340,16 @@ def render_win_page(ctx: dict):
         f"{yaku_summary}（{han_fu_label}）"
     )
 
+    saved_notice = str(st.session_state.get("win_saved_notice") or "").strip()
+    notice_html = (
+        f'<span class="win-live-notice-line">{html.escape(saved_notice)}</span>'
+        if saved_notice
+        else ""
+    )
+
     st.markdown(
         f'<div id="sticky-win-submit-anchor" class="win-live-mini-bar">'
+        f"{notice_html}"
         f"<span>{html.escape(meta_line)}</span>"
         f'<span class="win-live-score-line">点数：{html.escape(score_text)}</span>'
         f"</div>",
@@ -1391,9 +1410,9 @@ def render_win_page(ctx: dict):
                     clear_all_caches()
                 except Exception:
                     pass
-                set_flash(
-                    "success", f"{player} の和了をスプレッドシートに記録しました！"
-                )
+                saved_msg = f"{player} の和了をスプレッドシートに記録しました！"
+                st.session_state["win_saved_notice"] = saved_msg
+                set_flash("success", saved_msg)
                 st.rerun()
             except Exception as e:
                 if callable(enqueue_failed_write):
