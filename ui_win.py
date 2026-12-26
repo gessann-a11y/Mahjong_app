@@ -413,7 +413,7 @@ def _reset_win_form_below_winner(session_state) -> None:
         if k.startswith(dynamic_prefixes):
             session_state.pop(k, None)
 
-    # 対局日（win_session_select）と卓（win_table_select_*）は触らない
+    # 対局日（win_session_id_sticky / win_session_select）と卓（win_table_name_sticky / win_table_select_*）は保持
     session_state["win_player_seg"] = None
     session_state["win_type_ctrl"] = "ツモ"
     session_state["hand_type_ctrl"] = "門前"
@@ -608,15 +608,34 @@ def render_win_page(ctx: dict):
             f"{d} (ID:{sid})": sid for sid, d in sessions
         }
         labels = list(session_options.keys())
-        if "win_session_select" not in st.session_state:
-            default_idx = (
-                labels.index(default_session_label)
-                if default_session_label in labels
-                else 0
-            )
-            st.session_state["win_session_select"] = labels[default_idx]
-        elif st.session_state["win_session_select"] not in labels:
-            st.session_state["win_session_select"] = UNLINKED_SESSION_LABEL
+        sid_to_label = {
+            str(sid): lbl for lbl, sid in session_options.items() if sid is not None
+        }
+
+        if "win_session_id_sticky" not in st.session_state:
+            if "win_session_select" in st.session_state:
+                st.session_state["win_session_id_sticky"] = session_options.get(
+                    st.session_state["win_session_select"]
+                )
+            elif default_session_label in session_options:
+                st.session_state["win_session_id_sticky"] = session_options[
+                    default_session_label
+                ]
+            else:
+                st.session_state["win_session_id_sticky"] = None
+
+        sticky_sid = st.session_state.get("win_session_id_sticky")
+        if sticky_sid is not None and str(sticky_sid) in sid_to_label:
+            desired_ses_label = sid_to_label[str(sticky_sid)]
+        elif (
+            st.session_state.get("win_session_select") in labels
+            and sticky_sid is None
+        ):
+            desired_ses_label = st.session_state["win_session_select"]
+        else:
+            desired_ses_label = UNLINKED_SESSION_LABEL
+
+        st.session_state["win_session_select"] = desired_ses_label
 
         selected_ses_label = st.selectbox(
             "対局日",
@@ -625,6 +644,8 @@ def render_win_page(ctx: dict):
             key="win_session_select",
         )
         session_id = session_options[selected_ses_label]
+        st.session_state["win_session_id_sticky"] = session_id
+
         if session_id is not None:
             session_players = parse_session_players(all_data, session_id)
         else:
@@ -643,11 +664,30 @@ def render_win_page(ctx: dict):
     if table_assignments:
         t_names = list(table_assignments.keys())
         win_table_options = [UNSELECTED_TABLE_LABEL] + t_names
+        table_key = f"win_table_select_{session_id}"
+        sticky_table = st.session_state.get("win_table_name_sticky")
+
+        if table_key not in st.session_state and sticky_table in t_names:
+            st.session_state[table_key] = sticky_table
+        elif (
+            st.session_state.get(table_key) in (None, UNSELECTED_TABLE_LABEL)
+            and sticky_table in t_names
+        ):
+            st.session_state[table_key] = sticky_table
+
         picked_win_table = st.selectbox(
             "卓を選択（A卓・B卓…）",
             win_table_options,
-            key=f"win_table_select_{session_id}",
+            key=table_key,
         )
+        if picked_win_table and picked_win_table != UNSELECTED_TABLE_LABEL:
+            st.session_state["win_table_name_sticky"] = picked_win_table
+        elif sticky_table in t_names and st.session_state.get("win_just_saved_keep_table"):
+            picked_win_table = sticky_table
+            st.session_state[table_key] = sticky_table
+
+        st.session_state.pop("win_just_saved_keep_table", None)
+
         if not picked_win_table or picked_win_table == UNSELECTED_TABLE_LABEL:
             st.caption(
                 "現在、卓は未選択状態です。「A卓」「B卓」などから和了があった卓を選択してください。"
@@ -1340,6 +1380,10 @@ def render_win_page(ctx: dict):
                         book_target=active_book,
                     )
 
+                st.session_state["win_session_id_sticky"] = session_id
+                if selected_win_table:
+                    st.session_state["win_table_name_sticky"] = selected_win_table
+                    st.session_state["win_just_saved_keep_table"] = True
                 st.session_state["win_reset_requested"] = True
                 st.session_state.pending_win = None
                 st.session_state["scroll_top_requested"] = True
