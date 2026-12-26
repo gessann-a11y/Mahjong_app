@@ -1503,6 +1503,8 @@ def render_game_page(ctx: dict):
     ):
         for p in players:
             st.session_state[f"score_100_{scope_tag}_{p}"] = None
+        st.session_state.pop(f"tobi_attacker_{scope_tag}", None)
+        st.session_state.pop(f"tobi_no_award_{scope_tag}", None)
         st.session_state[last_applied_key] = tuple(players)
 
     top_info_col, top_btn_col, reset_btn_col = st.columns([3, 1, 1])
@@ -1718,6 +1720,7 @@ def render_game_page(ctx: dict):
     attacker = None
     tobi_awarded_count = 0
     no_award_players: list[str] = []
+    missing_tobi_selection = False
 
     if tobi_players:
         st.warning(
@@ -1747,16 +1750,23 @@ def render_game_page(ctx: dict):
                 key=f"tobi_no_award_{scope_tag}",
                 help="ノーテンで飛んだ場合など、飛ばした側に飛び賞が入らない箱下を選択してください。",
             )
+            missing_tobi_selection = (attacker is None) and (
+                len(no_award_players) == 0
+            )
             tobi_awarded_count = sum(
                 1 for p in tobi_players if p not in no_award_players
             )
-            if attacker:
+            if missing_tobi_selection:
+                st.warning(
+                    "箱下がいるため、「飛ばした雀士」または「飛び賞がつかない箱下」のどちらかを選択してください（未選択のままでは保存できません）。"
+                )
+            elif attacker:
                 st.caption(
                     f"飛び賞加算：{attacker} に +{tobi_penalty * tobi_awarded_count}pt（対象 {tobi_awarded_count} / {len(tobi_players)} 人）"
                 )
             else:
                 st.caption(
-                    "飛び賞加算：なし（飛ばした雀士を選択すると加算されます）"
+                    "飛び賞加算：なし（飛び賞がつかない箱下として処理されます）"
                 )
 
     sorted_players = sorted(scores.items(), key=lambda x: x[1], reverse=True)
@@ -1854,6 +1864,10 @@ def render_game_page(ctx: dict):
         total = sum(scores.values())
         if total != 100000:
             st.error(f"合計点数が {total:,} 点です（100,000点にしてください）")
+        elif missing_tobi_selection:
+            st.error(
+                "箱下がいるため、「飛ばした雀士」または「飛び賞がつかない箱下」を選択してから保存してください。"
+            )
         else:
             st.session_state[saving_game_key] = True
             results = (
@@ -1920,6 +1934,8 @@ def render_game_page(ctx: dict):
 
             st.session_state[saving_game_key] = False
             st.session_state[reset_scores_flag_key] = True
+            st.session_state.pop(f"tobi_attacker_{scope_tag}", None)
+            st.session_state.pop(f"tobi_no_award_{scope_tag}", None)
             for p_name in players:
                 st.session_state.pop(f"pt_override_{scope_tag}_{p_name}", None)
             if wrote_ok:
