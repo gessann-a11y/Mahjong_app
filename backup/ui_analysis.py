@@ -35,7 +35,7 @@ def render_analysis_page(ctx: dict):
     clear_all_caches = ctx["clear_all_caches"]
     set_flash = ctx["set_flash"]
 
-    st.header("闘牌データ分析")
+    st.header("闘牌分析")
 
     players = parse_players(all_data)
     if not players:

@@ -382,6 +382,46 @@ def _render_yaku_checkbox(
             selected[name] = 1
 
 
+def _reset_win_form_below_winner(session_state) -> None:
+    """和了保存後に、対局日・卓を残して「和了者」以下の入力状態だけをリセットする。"""
+    static_keys = [
+        "win_player_seg",
+        "win_type_ctrl",
+        "hand_type_ctrl",
+        "win_loser_seg",
+        "win_fu_preset",
+        "win_fu_rule_sig",
+        "win_fu_custom",
+        "dora_choice_ドラ",
+        "dora_custom_ドラ",
+        "yakuhai_choice_quick",
+        "yakuhai_custom_quick",
+        "win_manual_yaku_name",
+        "win_manual_yaku_han",
+        "pending_win",
+    ]
+    for k in static_keys:
+        session_state.pop(k, None)
+
+    dynamic_prefixes = (
+        "quick_chk_",
+        "quick_cnt_",
+        "yaku_chk_",
+        "yaku_cnt_",
+    )
+    for k in list(session_state.keys()):
+        if k.startswith(dynamic_prefixes):
+            session_state.pop(k, None)
+
+    # 対局日（win_session_select）と卓（win_table_select_*）は触らない
+    session_state["win_player_seg"] = None
+    session_state["win_type_ctrl"] = "ツモ"
+    session_state["hand_type_ctrl"] = "門前"
+    session_state["dora_choice_ドラ"] = "0"
+    session_state["yakuhai_choice_quick"] = "0"
+    session_state["win_manual_yaku_han"] = 1
+
+
 def render_win_page(ctx: dict):
     active_book = ctx["active_book"]
     sessions = ctx["sessions"]
@@ -549,6 +589,10 @@ def render_win_page(ctx: dict):
         unsafe_allow_html=True,
     )
 
+    if st.session_state.pop("win_reset_requested", False):
+        _reset_win_form_below_winner(st.session_state)
+        st.session_state["win_skip_candidate_reset_once"] = True
+
     st.subheader("和了登録")
     render_latest_data_sync_bar(ctx, "win_page")
 
@@ -641,7 +685,9 @@ def render_win_page(ctx: dict):
     ctx["default_win_player"] = primary_players[0]
 
     candidate_sig = (session_id, selected_win_table, tuple(primary_players))
-    if st.session_state.get("win_last_candidate_sig") != candidate_sig:
+    if st.session_state.pop("win_skip_candidate_reset_once", False):
+        st.session_state["win_last_candidate_sig"] = candidate_sig
+    elif st.session_state.get("win_last_candidate_sig") != candidate_sig:
         st.session_state["win_last_candidate_sig"] = candidate_sig
         if st.session_state.get("win_player_seg") not in primary_players:
             st.session_state["win_player_seg"] = None
