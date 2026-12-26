@@ -8,6 +8,7 @@ import streamlit as st
 
 UNSELECTED_SESSION_LABEL = "— 対局日を選択してください —"
 UNSELECTED_TABLE_LABEL = "— 卓を選択してください —"
+UNSELECTED_ATTACKER_LABEL = "— 選択してください —"
 
 
 def _safe_key(text: str) -> str:
@@ -1573,11 +1574,8 @@ def render_game_page(ctx: dict):
             ]
             if rt_candidates:
                 atk_key = f"tobi_attacker_{scope_tag}"
-                rt_attacker = (
-                    st.session_state.get(atk_key)
-                    if st.session_state.get(atk_key) in rt_candidates
-                    else rt_candidates[0]
-                )
+                raw_atk = st.session_state.get(atk_key)
+                rt_attacker = raw_atk if raw_atk in rt_candidates else None
                 rt_tobi_awarded_count = sum(
                     1 for p in rt_tobi_players if p not in no_award_vals
                 )
@@ -1728,10 +1726,19 @@ def render_game_page(ctx: dict):
         )
         candidates_attacker = [p for p in players if p not in tobi_players]
         if candidates_attacker:
-            attacker = st.selectbox(
+            atk_options = [UNSELECTED_ATTACKER_LABEL] + candidates_attacker
+            atk_key = f"tobi_attacker_{scope_tag}"
+            if st.session_state.get(atk_key) not in atk_options:
+                st.session_state[atk_key] = UNSELECTED_ATTACKER_LABEL
+            picked_attacker = st.selectbox(
                 "飛ばした雀士",
-                candidates_attacker,
-                key=f"tobi_attacker_{scope_tag}",
+                atk_options,
+                key=atk_key,
+            )
+            attacker = (
+                picked_attacker
+                if picked_attacker in candidates_attacker
+                else None
             )
             no_award_players = st.multiselect(
                 "飛び賞がつかない箱下（ノーテン飛びなど）",
@@ -1743,9 +1750,14 @@ def render_game_page(ctx: dict):
             tobi_awarded_count = sum(
                 1 for p in tobi_players if p not in no_award_players
             )
-            st.caption(
-                f"飛び賞加算：{attacker} に +{tobi_penalty * tobi_awarded_count}pt（対象 {tobi_awarded_count} / {len(tobi_players)} 人）"
-            )
+            if attacker:
+                st.caption(
+                    f"飛び賞加算：{attacker} に +{tobi_penalty * tobi_awarded_count}pt（対象 {tobi_awarded_count} / {len(tobi_players)} 人）"
+                )
+            else:
+                st.caption(
+                    "飛び賞加算：なし（飛ばした雀士を選択すると加算されます）"
+                )
 
     sorted_players = sorted(scores.items(), key=lambda x: x[1], reverse=True)
     rank_order = [p for p, _ in sorted_players]
