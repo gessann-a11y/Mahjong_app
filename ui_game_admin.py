@@ -1336,12 +1336,14 @@ def render_game_page(ctx: dict):
             "auto_last_",
             "del_game_select_",
             "hanchou_table_select_",
+            "hanchou_last_table_name_",
             "roster_sig_",
         )
         for k in list(st.session_state.keys()):
             if any(k.startswith(pfx) for pfx in game_prefixes):
                 st.session_state.pop(k, None)
         st.session_state.pop("confirm_delete_game", None)
+        st.session_state.pop("hanchou_last_session_label", None)
         st.session_state["hanchou_session_select"] = UNSELECTED_SESSION_LABEL
         st.session_state["hanchou_session_keep_unselected"] = True
 
@@ -1371,6 +1373,8 @@ def render_game_page(ctx: dict):
     )
     st.session_state.pop("hanchou_session_cleared_by_end_day", None)
 
+    last_session_label = st.session_state.get("hanchou_last_session_label")
+
     if keep_unselected:
         cur_val = st.session_state.get("hanchou_session_select")
         if cur_val in session_options:
@@ -1382,16 +1386,28 @@ def render_game_page(ctx: dict):
     elif "hanchou_session_select" in st.session_state:
         cur_val = st.session_state["hanchou_session_select"]
         if cur_val in labels:
-            select_idx = labels.index(cur_val)
+            if cur_val == UNSELECTED_SESSION_LABEL and last_session_label in session_options:
+                st.session_state["hanchou_session_select"] = last_session_label
+                select_idx = labels.index(last_session_label)
+            else:
+                select_idx = labels.index(cur_val)
         else:
-            st.session_state["hanchou_session_select"] = UNSELECTED_SESSION_LABEL
-            select_idx = 0
+            fallback = (
+                last_session_label
+                if last_session_label in session_options
+                else UNSELECTED_SESSION_LABEL
+            )
+            st.session_state["hanchou_session_select"] = fallback
+            select_idx = labels.index(fallback)
     else:
-        select_idx = (
-            labels.index(default_session_label)
-            if default_session_label in labels
-            else 0
-        )
+        if last_session_label in session_options:
+            fallback = last_session_label
+        elif default_session_label in session_options:
+            fallback = default_session_label
+        else:
+            fallback = UNSELECTED_SESSION_LABEL
+        st.session_state["hanchou_session_select"] = fallback
+        select_idx = labels.index(fallback)
 
     selected_label = st.selectbox(
         "対局日",
@@ -1402,6 +1418,7 @@ def render_game_page(ctx: dict):
 
     if selected_label and selected_label in session_options:
         st.session_state["hanchou_session_keep_unselected"] = False
+        st.session_state["hanchou_last_session_label"] = selected_label
 
     if not selected_label or selected_label == UNSELECTED_SESSION_LABEL:
         st.caption(
@@ -1425,11 +1442,28 @@ def render_game_page(ctx: dict):
     if table_assignments:
         t_names = list(table_assignments.keys())
         t_choices = [UNSELECTED_TABLE_LABEL] + t_names
+        t_key = f"hanchou_table_select_{session_id}"
+        last_table_key = f"hanchou_last_table_name_{session_id}"
+        last_table_val = st.session_state.get(last_table_key)
+
+        if t_key not in st.session_state:
+            if last_table_val in t_names:
+                st.session_state[t_key] = last_table_val
+            else:
+                st.session_state[t_key] = UNSELECTED_TABLE_LABEL
+        elif (
+            st.session_state.get(t_key) == UNSELECTED_TABLE_LABEL
+            and last_table_val in t_names
+        ):
+            st.session_state[t_key] = last_table_val
+
         t_sel = st.selectbox(
             "卓を選択（A卓・B卓…）",
             t_choices,
-            key=f"hanchou_table_select_{session_id}",
+            key=t_key,
         )
+        if t_sel in t_names:
+            st.session_state[last_table_key] = t_sel
         if not t_sel or t_sel == UNSELECTED_TABLE_LABEL:
             st.caption(
                 "現在、卓は未選択状態です。「A卓」「B卓」などから打つ卓を選んでください。"
