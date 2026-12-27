@@ -15,6 +15,34 @@ def _safe_key(text: str) -> str:
     return re.sub(r"[^0-9A-Za-z_\u3040-\u30ff\u4e00-\u9fff]", "_", str(text))
 
 
+def _build_table_round_labels(games_list, g_table_map: dict[str, str]):
+    table_round_counters: dict[str, int] = {}
+    gid_to_label: dict[str, str] = {}
+    gid_to_table: dict[str, str] = {}
+    round_to_label: dict[str, str] = {}
+
+    for gid, r_no in games_list:
+        gid_str = str(gid)
+        r_no_str = str(r_no)
+        t_name = str(g_table_map.get(gid_str, "") or "").strip()
+        gid_to_table[gid_str] = t_name
+
+        if t_name:
+            table_round_counters[t_name] = (
+                table_round_counters.get(t_name, 0) + 1
+            )
+            local_round = table_round_counters[t_name]
+            prefix = re.sub(r"卓$", "", t_name)
+            disp = f"{prefix}{local_round}"
+        else:
+            disp = f"{r_no_str}回戦"
+
+        gid_to_label[gid_str] = disp
+        round_to_label[r_no_str] = disp
+
+    return gid_to_label, gid_to_table, round_to_label
+
+
 def _format_ai_comment_text(raw_text) -> str:
     if isinstance(raw_text, tuple):
         raw_text = raw_text[0] if raw_text else ""
@@ -241,11 +269,6 @@ def _extract_all_wins_for_furikomi(ctx: dict) -> list[dict]:
 
 
 def calc_furikomi_relations(wins: list[dict], target_player: str) -> dict:
-    """
-    target_player 基準の放銃関係を返す。
-    - furikomi_to: よく振り込む人（target_player が放銃したときの和了者）
-    - furikomi_from: よく振り込んでくれる人（target_player が和了したときの放銃者）
-    """
     target = str(target_player or "").strip()
     furikomi_to = Counter()
     furikomi_from = Counter()
@@ -1571,7 +1594,6 @@ def render_game_page(ctx: dict):
         if key not in st.session_state:
             st.session_state[key] = None
 
-    # 各入力欄の直下に出すリアルタイムptを先に算出
     provisional_scores_100: dict[str, int] = {}
     has_any_score_input = False
     if auto_last:
@@ -1916,7 +1938,7 @@ def render_game_page(ctx: dict):
                 )
             )
             wrote_ok = False
-            round_label_num = ""
+            round_label_text = ""
             try:
                 if callable(create_game_safe):
                     game_id, round_no = create_game_safe(
@@ -1931,7 +1953,6 @@ def render_game_page(ctx: dict):
                         session_id, book_target=active_book
                     )
 
-                round_label_num = str(round_no)
                 if callable(bind_game_to_table_fn) and active_table_name:
                     bind_game_to_table_fn(
                         session_id, game_id, active_table_name
@@ -1948,6 +1969,23 @@ def render_game_page(ctx: dict):
                     save_game_results_batch(
                         game_id, results, book_target=active_book
                     )
+
+                g_table_after = (
+                    get_game_table_map_fn(all_data, session_id)
+                    if callable(get_game_table_map_fn)
+                    else {}
+                )
+                if active_table_name:
+                    g_table_after[str(game_id)] = active_table_name
+                games_after = list(parse_games(all_data, session_id))
+                if not any(str(g) == str(game_id) for g, _ in games_after):
+                    games_after.append((game_id, round_no))
+                gid_labels_after, _, _ = _build_table_round_labels(
+                    games_after, g_table_after
+                )
+                round_label_text = gid_labels_after.get(
+                    str(game_id), f"{round_no}回戦"
+                )
                 wrote_ok = True
             except Exception as e:
                 if callable(enqueue_failed_write):
@@ -1980,7 +2018,7 @@ def render_game_page(ctx: dict):
                 table_txt = f"（{active_table_name}）" if active_table_name else ""
                 set_flash(
                     "success",
-                    f"{table_txt}{round_label_num}回戦をスプレッドシートに記録しました！",
+                    f"{table_txt}{round_label_text}をスプレッドシートに記録しました！",
                 )
                 st.rerun()
 
@@ -2025,29 +2063,21 @@ def render_game_page(ctx: dict):
             else {}
         )
         games_list = parse_games(all_data, session_id)
+        gid_to_label, gid_to_table, round_to_label = _build_table_round_labels(
+            games_list, g_table_map
+        )
 
-        table_round_counters: dict[str, int] = {}
-        game_order_map: dict[str, str] = {}
         allowed_r_nos: set[str] = set()
-
+        game_order_map: dict[str, str] = {}
         for gid, r_no in games_list:
             gid_str = str(gid)
             r_no_str = str(r_no)
-            t_name = g_table_map.get(gid_str, "")
-
-            if t_name:
-                table_round_counters[t_name] = (
-                    table_round_counters.get(t_name, 0) + 1
-                )
-                local_round = table_round_counters[t_name]
-                prefix = re.sub(r"卓$", "", str(t_name).strip())
-                disp_round = f"{prefix}{local_round}"
-            else:
-                disp_round = f"{r_no_str}回戦"
-
+            t_name = gid_to_table.get(gid_str, "")
             if not active_table_name or t_name == active_table_name:
-                game_order_map[r_no_str] = disp_round
                 allowed_r_nos.add(r_no_str)
+                game_order_map[r_no_str] = gid_to_label.get(
+                    gid_str, f"{r_no_str}回戦"
+                )
 
         rows = parse_session_results(all_data, session_id)
         if rows:
@@ -2056,7 +2086,11 @@ def render_game_page(ctx: dict):
                 df = df[df["回戦"].astype(str).isin(allowed_r_nos)].copy()
             if game_order_map:
                 df["回戦"] = (
-                    df["回戦"].astype(str).map(game_order_map).fillna(df["回戦"])
+                    df["回戦"]
+                    .astype(str)
+                    .map(game_order_map)
+                    .fillna(df["回戦"].astype(str).map(round_to_label))
+                    .fillna(df["回戦"])
                 )
             if not df.empty:
                 order_labels = list(dict.fromkeys(game_order_map.values()))
@@ -2095,14 +2129,15 @@ def render_game_page(ctx: dict):
                 if callable(get_game_table_map_fn)
                 else {}
             )
+            gid_to_label, gid_to_table, _ = _build_table_round_labels(
+                games, g_table_map
+            )
             game_dict = {}
             for gid, round_no in games:
-                t_lbl = g_table_map.get(str(gid), "")
-                disp = (
-                    f"[{t_lbl}] {round_no}回戦"
-                    if t_lbl
-                    else f"{round_no}回戦"
-                )
+                gid_str = str(gid)
+                t_lbl = gid_to_table.get(gid_str, "")
+                local_lbl = gid_to_label.get(gid_str, f"{round_no}回戦")
+                disp = f"[{t_lbl}] {local_lbl}" if t_lbl else local_lbl
                 game_dict[disp] = gid
             target = st.selectbox(
                 "削除する半荘",
