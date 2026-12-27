@@ -1,4 +1,5 @@
 import html
+import inspect
 import math
 import pandas as pd
 import streamlit as st
@@ -46,7 +47,6 @@ YAKU_ALIAS_TO_CANONICAL = {
     "清一色": "チンイツ",
 }
 
-# グレーアウトするのは「リーチ系」と「七対子系」のみ（状態固定は別途適用）
 LOCKED_CONFLICT_GROUPS: list[set[str]] = [
     {"リーチ", "ダブルリーチ", "オープンリーチ"},
     {"七対子", "ピンフ"},
@@ -54,7 +54,6 @@ LOCKED_CONFLICT_GROUPS: list[set[str]] = [
     {"七対子", "二盃口"},
 ]
 
-# グレーアウトせず警告表示にとどめるペア
 SOFT_CONFLICT_PAIRS: list[tuple[set[str], set[str], str]] = [
     (
         {"タンヤオ"},
@@ -98,7 +97,6 @@ SOFT_CONFLICT_PAIRS: list[tuple[set[str], set[str], str]] = [
     ),
 ]
 
-# 1列目（1ハン役）：嶺上開花・槍槓は一番左の一番下へ
 HAN1_TOP_ORDER = [
     "リーチ",
     "ツモ",
@@ -113,7 +111,6 @@ HAN1_BOTTOM_ORDER = [
     "槍槓",
 ]
 
-# 2列目（2ハン役）：オープンリーチはダブルリーチの上、一気通貫・チャンタは2ハンへ
 HAN2_PRIORITY_ORDER = [
     "オープンリーチ",
     "ダブルリーチ",
@@ -128,7 +125,6 @@ HAN2_PRIORITY_ORDER = [
     "三槓子",
 ]
 
-# 3列目（3ハン以上）：小三元は4ハン扱いとして3列目に配置
 HAN3_PLUS_PRIORITY_ORDER = [
     "ホンイツ",
     "混一色",
@@ -220,19 +216,16 @@ def _build_disabled_canonical_set(
 ) -> set[str]:
     disabled: set[str] = set()
 
-    # 1. 状態固定（ロン時のツモ・鳴き時の門前限定役）
     if win_type == "ロン":
         disabled |= {_canonical_yaku_name(n) for n in TSUMO_YAKU_NAMES}
     if hand_type == "鳴き":
         disabled |= {_canonical_yaku_name(n) for n in NAKI_DISABLED_YAKU}
 
-    # 2. リーチ系・七対子系のみグレーアウト
     for group in LOCKED_CONFLICT_GROUPS:
         canon_group = {_canonical_yaku_name(n) for n in group}
         if checked_canonicals & canon_group:
             disabled |= canon_group
 
-    # 選択済みの役は解除できるようにグレーアウトしない
     disabled -= checked_canonicals
     return disabled
 
@@ -382,6 +375,29 @@ def _render_yaku_checkbox(
             selected[name] = 1
 
 
+def _clear_table_selection_state(session_state) -> None:
+    session_state.pop("win_table_name_sticky", None)
+    session_state.pop("win_just_saved_keep_table", None)
+    for k in list(session_state.keys()):
+        if k.startswith("win_table_select_"):
+            session_state.pop(k, None)
+
+
+def _on_win_session_change(label_to_sid: dict[str, object]) -> None:
+    picked_label = st.session_state.get("win_session_select")
+    new_sid = label_to_sid.get(picked_label)
+    old_sid = st.session_state.get("win_session_id_sticky")
+
+    st.session_state["win_session_id_sticky"] = new_sid
+    st.session_state["win_session_keep_unselected"] = new_sid is None
+
+    if str(old_sid) != str(new_sid):
+        _clear_table_selection_state(st.session_state)
+        st.session_state["win_player_seg"] = None
+        st.session_state.pop("win_loser_seg", None)
+        st.session_state.pop("win_last_candidate_sig", None)
+
+
 def _reset_win_form_below_winner(session_state) -> None:
     """和了保存後に、対局日・卓を残して「和了者」以下の入力状態だけをリセットする。"""
     static_keys = [
@@ -399,6 +415,7 @@ def _reset_win_form_below_winner(session_state) -> None:
         "win_manual_yaku_name",
         "win_manual_yaku_han",
         "pending_win",
+        "editing_win_id",
     ]
     for k in static_keys:
         session_state.pop(k, None)
@@ -413,13 +430,179 @@ def _reset_win_form_below_winner(session_state) -> None:
         if k.startswith(dynamic_prefixes):
             session_state.pop(k, None)
 
-    # 対局日（win_session_id_sticky / win_session_select）と卓（win_table_name_sticky / win_table_select_*）は保持
     session_state["win_player_seg"] = None
     session_state["win_type_ctrl"] = "ツモ"
     session_state["hand_type_ctrl"] = "門前"
     session_state["dora_choice_ドラ"] = "0"
     session_state["yakuhai_choice_quick"] = "0"
     session_state["win_manual_yaku_han"] = 1
+
+
+def _load_win_into_form_for_edit(
+    w: dict,
+    yaku_df: pd.DataFrame,
+    all_yaku_names: set[str],
+    special_yaku,
+    fu_presets: list[str],
+    primary_players: list[str],
+) -> None:
+    """履歴の1件をフォームの session_state に復元し、上書き編集モードにする。"""
+    _reset_win_form_below_winner(st.session_state)
+
+    win_id = str(w.get("win_id", "")).strip()
+    st.session_state["editing_win_id"] = win_id or None
+
+    w_sid = w.get("session_id")
+    if w_sid is not None and str(w_sid).strip() != "":
+        try:
+            parsed_sid = int(float(str(w_sid).strip()))
+        except Exception:
+            parsed_sid = str(w_sid).strip()
+        if str(st.session_state.get("win_session_id_sticky")) != str(parsed_sid):
+            _clear_table_selection_state(st.session_state)
+        st.session_state["win_session_id_sticky"] = parsed_sid
+        st.session_state["win_session_keep_unselected"] = False
+        st.session_state.pop("win_session_select", None)
+
+    player = str(w.get("player", "")).strip()
+    if player:
+        st.session_state["win_player_seg"] = player
+
+    win_type = str(w.get("win_type", "ツモ") or "ツモ").strip()
+    hand_type = str(w.get("hand_type", "門前") or "門前").strip()
+    st.session_state["win_type_ctrl"] = win_type if win_type in {"ツモ", "ロン"} else "ツモ"
+    st.session_state["hand_type_ctrl"] = hand_type if hand_type in {"門前", "鳴き"} else "門前"
+
+    loser = str(w.get("loser", "") or "").strip()
+    if win_type == "ロン" and loser:
+        st.session_state["win_loser_seg"] = loser
+
+    fu_raw = w.get("fu")
+    if fu_raw is not None and str(fu_raw).strip() != "":
+        try:
+            fu_int = int(float(str(fu_raw).strip()))
+            fu_str = str(fu_int)
+            presets = [str(p).strip() for p in fu_presets] + ["25"]
+            if fu_str in presets:
+                st.session_state["win_fu_preset"] = fu_str
+            else:
+                st.session_state["win_fu_preset"] = "その他"
+                st.session_state["win_fu_custom"] = fu_int
+        except Exception:
+            pass
+
+    cat_lookup: dict[str, str] = {}
+    if yaku_df is not None and not yaku_df.empty and "役名" in yaku_df.columns:
+        for _, row in yaku_df.iterrows():
+            yn = str(row.get("役名", "")).strip()
+            cat = str(row.get("カテゴリ", "")).strip() if "カテゴリ" in row.index else ""
+            if yn:
+                cat_lookup[yn] = cat
+                norm_yn = _normalize_yaku_display_name(yn, all_yaku_names)
+                if norm_yn:
+                    cat_lookup.setdefault(norm_yn, cat)
+
+    quick_candidates = (
+        set(HAN1_TOP_ORDER)
+        | set(HAN1_BOTTOM_ORDER)
+        | set(HAN2_PRIORITY_ORDER)
+        | set(HAN3_PLUS_PRIORITY_ORDER)
+    )
+
+    dora_total = 0
+    yakuhai_total = 0
+    manual_applied = False
+
+    for raw_yn, raw_cnt in (w.get("yaku_list") or []):
+        yn = _normalize_yaku_display_name(str(raw_yn).strip(), all_yaku_names)
+        if not yn:
+            continue
+        try:
+            cnt = max(1, int(float(str(raw_cnt).strip())))
+        except Exception:
+            cnt = 1
+
+        if yn == "ドラ":
+            dora_total += cnt
+            continue
+        if yn == "役牌":
+            yakuhai_total += cnt
+            continue
+
+        if yn in quick_candidates or yn in all_yaku_names:
+            cat_name = cat_lookup.get(yn, "")
+            if cat_name and cat_name not in COLLAPSED_CATEGORIES and yn not in quick_candidates:
+                st.session_state[f"yaku_chk_{cat_name}_{yn}"] = True
+                if yn in special_yaku:
+                    st.session_state[f"yaku_cnt_{cat_name}_{yn}"] = cnt
+            else:
+                st.session_state[f"quick_chk_{yn}"] = True
+                if yn in special_yaku:
+                    st.session_state[f"quick_cnt_{yn}"] = cnt
+        elif not manual_applied:
+            st.session_state["win_manual_yaku_name"] = yn
+            st.session_state["win_manual_yaku_han"] = cnt
+            manual_applied = True
+
+    if dora_total > 0:
+        if dora_total >= 6:
+            st.session_state["dora_choice_ドラ"] = "6〜"
+            st.session_state["dora_custom_ドラ"] = dora_total
+        else:
+            st.session_state["dora_choice_ドラ"] = str(dora_total)
+
+    if yakuhai_total > 0:
+        if yakuhai_total >= 4:
+            st.session_state["yakuhai_choice_quick"] = "4〜"
+            st.session_state["yakuhai_custom_quick"] = yakuhai_total
+        else:
+            st.session_state["yakuhai_choice_quick"] = str(yakuhai_total)
+
+    st.session_state["win_skip_candidate_reset_once"] = True
+    st.session_state["scroll_top_requested"] = True
+
+
+def _save_win_with_optional_overwrite(
+    save_win_fn,
+    player,
+    selected_dict,
+    win_type,
+    loser,
+    session_id,
+    hand_type,
+    fu,
+    han,
+    book_target,
+    overwrite_win_id=None,
+):
+    sig = inspect.signature(save_win_fn)
+    if "overwrite_win_id" in sig.parameters:
+        return save_win_fn(
+            player,
+            selected_dict,
+            win_type=win_type,
+            loser=loser,
+            session_id=session_id,
+            hand_type=hand_type,
+            fu=fu,
+            han=han,
+            book_target=book_target,
+            overwrite_win_id=overwrite_win_id,
+        )
+    if overwrite_win_id:
+        from db_gsheet import delete_win as _db_delete_win
+        _db_delete_win(overwrite_win_id, book_target=book_target)
+    return save_win_fn(
+        player,
+        selected_dict,
+        win_type=win_type,
+        loser=loser,
+        session_id=session_id,
+        hand_type=hand_type,
+        fu=fu,
+        han=han,
+        book_target=book_target,
+    )
 
 
 def render_win_page(ctx: dict):
@@ -604,7 +787,19 @@ def render_win_page(ctx: dict):
         _reset_win_form_below_winner(st.session_state)
         st.session_state["win_skip_candidate_reset_once"] = True
 
-    st.subheader("和了登録")
+    editing_win_id = st.session_state.get("editing_win_id")
+
+    st.subheader("和了登録" + (f"（修正中 ID:{editing_win_id}）" if editing_win_id else ""))
+    if editing_win_id:
+        c_ed_msg, c_ed_cancel = st.columns([3.5, 1.2])
+        with c_ed_msg:
+            st.warning(f"履歴 ID:{editing_win_id} を修正中です。変更して「和了を上書き保存」を押すと上書きされます。")
+        with c_ed_cancel:
+            if st.button("修正キャンセル", key="cancel_edit_win_btn", width="stretch"):
+                _reset_win_form_below_winner(st.session_state)
+                st.session_state["win_skip_candidate_reset_once"] = True
+                st.rerun()
+
     render_latest_data_sync_bar(ctx, "win_page")
 
     all_players = parse_players(all_data)
@@ -638,10 +833,9 @@ def render_win_page(ctx: dict):
         sticky_sid = st.session_state.get("win_session_id_sticky")
         if sticky_sid is not None and str(sticky_sid) in sid_to_label:
             desired_ses_label = sid_to_label[str(sticky_sid)]
-        elif (
-            st.session_state.get("win_session_select") in labels
-            and sticky_sid is None
-        ):
+        elif st.session_state.get("win_session_keep_unselected"):
+            desired_ses_label = UNLINKED_SESSION_LABEL
+        elif st.session_state.get("win_session_select") in labels:
             desired_ses_label = st.session_state["win_session_select"]
         else:
             desired_ses_label = UNLINKED_SESSION_LABEL
@@ -653,9 +847,12 @@ def render_win_page(ctx: dict):
             labels,
             label_visibility="collapsed",
             key="win_session_select",
+            on_change=_on_win_session_change,
+            args=(session_options,),
         )
         session_id = session_options[selected_ses_label]
         st.session_state["win_session_id_sticky"] = session_id
+        st.session_state["win_session_keep_unselected"] = session_id is None
 
         if session_id is not None:
             session_players = parse_session_players(all_data, session_id)
@@ -683,6 +880,7 @@ def render_win_page(ctx: dict):
         elif (
             st.session_state.get(table_key) in (None, UNSELECTED_TABLE_LABEL)
             and sticky_table in t_names
+            and st.session_state.get("win_just_saved_keep_table")
         ):
             st.session_state[table_key] = sticky_table
 
@@ -693,9 +891,8 @@ def render_win_page(ctx: dict):
         )
         if picked_win_table and picked_win_table != UNSELECTED_TABLE_LABEL:
             st.session_state["win_table_name_sticky"] = picked_win_table
-        elif sticky_table in t_names and st.session_state.get("win_just_saved_keep_table"):
-            picked_win_table = sticky_table
-            st.session_state[table_key] = sticky_table
+        else:
+            st.session_state.pop("win_table_name_sticky", None)
 
         st.session_state.pop("win_just_saved_keep_table", None)
 
@@ -911,7 +1108,6 @@ def render_win_page(ctx: dict):
 
     selected: dict[str, int] = {}
 
-    # 1. ドラ
     dora_quick_options = ["0", "1", "2", "3", "4", "5", "6〜"]
     st.caption("ドラ")
     choice_key = "dora_choice_ドラ"
@@ -944,7 +1140,6 @@ def render_win_page(ctx: dict):
     if d_cnt > 0:
         selected["ドラ"] = d_cnt
 
-    # 2. 役牌
     yakuhai_options = ["0", "1", "2", "3", "4〜"]
     st.caption("役牌")
     yh_choice = st.segmented_control(
@@ -1002,7 +1197,6 @@ def render_win_page(ctx: dict):
         checked_canonicals=checked_canonicals,
     )
 
-    # 3. 3列の役エリア
     han1_top_items: list[str] = []
     han1_extra_items: list[str] = []
     han1_bottom_items: list[str] = []
@@ -1150,7 +1344,6 @@ def render_win_page(ctx: dict):
 
     consolidated_names = han1_col_items + han2_col_items + han3_plus_col_items
 
-    # 4. 役満・満貫・流局などのカテゴリは折りたたみ
     if (
         yaku_df is not None
         and not yaku_df.empty
@@ -1335,8 +1528,9 @@ def render_win_page(ctx: dict):
         yaku_summary = "役未選択"
         han_fu_label = "ー翻 ー符"
 
+    edit_prefix = f"[修正中 ID:{editing_win_id}] " if editing_win_id else ""
     meta_line = (
-        f"{table_prefix}【{player_disp}】{method_label}／{hand_type}｜"
+        f"{edit_prefix}{table_prefix}【{player_disp}】{method_label}／{hand_type}｜"
         f"{yaku_summary}（{han_fu_label}）"
     )
 
@@ -1355,8 +1549,9 @@ def render_win_page(ctx: dict):
         f"</div>",
         unsafe_allow_html=True,
     )
+    submit_label = "和了を上書き保存" if editing_win_id else "和了を保存"
     if st.button(
-        "和了を保存",
+        submit_label,
         type="primary",
         width="stretch",
         disabled=bool(st.session_state.get("submitting_win", False)),
@@ -1375,6 +1570,7 @@ def render_win_page(ctx: dict):
             try:
                 if callable(run_with_retry):
                     run_with_retry(
+                        _save_win_with_optional_overwrite,
                         save_win_fn,
                         player,
                         dict(selected),
@@ -1385,9 +1581,11 @@ def render_win_page(ctx: dict):
                         fu=fu_val,
                         han=han_val,
                         book_target=active_book,
+                        overwrite_win_id=editing_win_id,
                     )
                 else:
-                    save_win_fn(
+                    _save_win_with_optional_overwrite(
+                        save_win_fn,
                         player,
                         dict(selected),
                         win_type=win_type,
@@ -1397,9 +1595,11 @@ def render_win_page(ctx: dict):
                         fu=fu_val,
                         han=han_val,
                         book_target=active_book,
+                        overwrite_win_id=editing_win_id,
                     )
 
                 st.session_state["win_session_id_sticky"] = session_id
+                st.session_state["win_session_keep_unselected"] = session_id is None
                 if selected_win_table:
                     st.session_state["win_table_name_sticky"] = selected_win_table
                     st.session_state["win_just_saved_keep_table"] = True
@@ -1410,7 +1610,11 @@ def render_win_page(ctx: dict):
                     clear_all_caches()
                 except Exception:
                     pass
-                saved_msg = f"{player} の和了をスプレッドシートに記録しました！"
+                saved_msg = (
+                    f"{player} の和了（ID:{editing_win_id}）を上書き修正しました！"
+                    if editing_win_id
+                    else f"{player} の和了をスプレッドシートに記録しました！"
+                )
                 st.session_state["win_saved_notice"] = saved_msg
                 set_flash("success", saved_msg)
                 st.rerun()
@@ -1428,6 +1632,7 @@ def render_win_page(ctx: dict):
                             "hand_type": hand_type,
                             "fu": fu_val,
                             "han": han_val,
+                            "overwrite_win_id": editing_win_id,
                         }
                     )
                 set_flash(
@@ -1439,7 +1644,7 @@ def render_win_page(ctx: dict):
                 st.session_state.submitting_win = False
 
     st.divider()
-    st.subheader("直近の和了履歴（取り消し可）")
+    st.subheader("直近の和了履歴（修正・取り消し可）")
 
     try:
         f_col1, f_col2 = st.columns(2)
@@ -1486,15 +1691,28 @@ def render_win_page(ctx: dict):
                     f"（{' / '.join(fu_han_parts)}）" if fu_han_parts else ""
                 )
 
-                c1, c2 = st.columns([4, 1])
+                c1, c2, c3 = st.columns([3.4, 0.9, 0.9])
                 with c1:
                     st.write(
                         f"**{w['player']}**（{w['hand_type']}・{method_text}）{fu_han_str} — {y_text}"
                     )
                     st.caption(w["timestamp"])
                 with c2:
-                    if st.button("取消", key=f"del_win_{w['win_id']}"):
+                    if st.button("修正", key=f"edit_win_{w['win_id']}", width="stretch"):
+                        _load_win_into_form_for_edit(
+                            w=w,
+                            yaku_df=yaku_df,
+                            all_yaku_names=all_yaku_names,
+                            special_yaku=special_yaku,
+                            fu_presets=fu_presets,
+                            primary_players=primary_players,
+                        )
+                        st.rerun()
+                with c3:
+                    if st.button("取消", key=f"del_win_{w['win_id']}", width="stretch"):
                         delete_win(w["win_id"], book_target=active_book)
+                        if str(st.session_state.get("editing_win_id") or "") == str(w["win_id"]):
+                            st.session_state.pop("editing_win_id", None)
                         try:
                             clear_all_caches()
                         except Exception:

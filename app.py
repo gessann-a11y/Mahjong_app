@@ -614,6 +614,7 @@ def retry_queued_writes() -> tuple[int, int]:
                     fu=entry.get("fu"),
                     han=entry.get("han"),
                     book_target=book,
+                    overwrite_win_id=entry.get("overwrite_win_id"),
                 )
                 succeeded += 1
             else:
@@ -694,8 +695,13 @@ def _render_pending_write_queue_banner():
                     f"{idx}. [{item.get('saved_at', '')}] 半荘控え（対局ID:{item.get('session_id')}{t_txt} / {pts_txt}）"
                 )
             elif item.get("kind") == "win":
+                ow_txt = (
+                    f" / 上書きID:{item.get('overwrite_win_id')}"
+                    if item.get("overwrite_win_id")
+                    else ""
+                )
                 st.caption(
-                    f"{idx}. [{item.get('saved_at', '')}] 和了控え（{item.get('player')} / {item.get('win_type')}）"
+                    f"{idx}. [{item.get('saved_at', '')}] 和了控え（{item.get('player')} / {item.get('win_type')}{ow_txt}）"
                 )
         c_retry, c_clear = st.columns([2, 1])
         with c_retry:
@@ -1158,6 +1164,7 @@ def _save_win_unified(
     fu=None,
     han=None,
     book_target: str = DEFAULT_BOOK_NAME,
+    overwrite_win_id=None,
 ):
     normalized_selected: dict[str, int] = {}
     for k, v in dict(selected).items():
@@ -1173,6 +1180,24 @@ def _save_win_unified(
             normalized_selected["ドラ"] = normalized_selected.get("ドラ", 0) + cnt_i
         else:
             normalized_selected[y_key] = cnt_i
+
+    sig = inspect.signature(save_win)
+    if "overwrite_win_id" in sig.parameters:
+        return save_win(
+            player,
+            normalized_selected,
+            win_type=win_type,
+            loser=loser,
+            session_id=session_id,
+            hand_type=hand_type,
+            fu=fu,
+            han=han,
+            book_target=book_target,
+            overwrite_win_id=overwrite_win_id,
+        )
+
+    if overwrite_win_id:
+        delete_win(overwrite_win_id, book_target=book_target)
 
     return save_win(
         player,
@@ -1219,6 +1244,7 @@ def reset_win_form_state(default_player: str | None = None):
     st.session_state["win_loser_other_select"] = "— 並んでいる人から選ぶ —"
     st.session_state["win_han_manual_chk"] = False
     st.session_state["win_player_seg"] = None
+    st.session_state.pop("editing_win_id", None)
 
 
 def _clear_all_session_selectors_for_new_day():
@@ -1296,6 +1322,7 @@ if st.session_state.pop("end_day_reset_requested", False):
         "win_manual_yaku_name",
         "win_manual_yaku_han",
         "win_han_manual_chk",
+        "editing_win_id",
     ]
     for k in list(st.session_state.keys()):
         if any(k.startswith(pfx) for pfx in prefixes_to_clear):
@@ -1364,6 +1391,7 @@ if (
             fu=pending.get("fu"),
             han=pending.get("han"),
             book_target=active_book,
+            overwrite_win_id=pending.get("editing_win_id"),
         )
         reset_win_form_state(st.session_state.get("last_default_win_player"))
         st.session_state["win_session_select"] = UNSELECTED_SESSION_LABEL
@@ -1389,6 +1417,7 @@ if (
                 "hand_type": pending["hand_type"],
                 "fu": pending.get("fu"),
                 "han": pending.get("han"),
+                "overwrite_win_id": pending.get("editing_win_id"),
             }
         )
         st.session_state.pending_win = None

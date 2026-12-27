@@ -601,17 +601,45 @@ def save_win(
     fu=None,
     han=None,
     book_target: str | None = None,
+    overwrite_win_id=None,
 ):
     book = open_target_book(book_target)
     ev_ws = book.worksheet("win_events")
     yk_ws = book.worksheet("win_yaku")
 
-    win_id = int(datetime.now(JST).timestamp() * 1000) % 1000000000
-    try:
-        ev_rows = ev_ws.get_all_values()
-        win_id = _next_id_from_rows(ev_rows, 0)
-    except Exception:
-        pass
+    overwrite_id_str = (
+        str(overwrite_win_id).strip() if overwrite_win_id is not None else ""
+    )
+    is_overwrite = bool(overwrite_id_str)
+
+    ev_rows = ev_ws.get_all_values()
+    if is_overwrite:
+        parsed_oid = _safe_int(overwrite_id_str)
+        win_id = parsed_oid if parsed_oid is not None else overwrite_id_str
+        if ev_rows:
+            ev_header = ev_rows[0]
+            ev_keep = [
+                r
+                for r in ev_rows[1:]
+                if not (r and str(r[0]).strip() == overwrite_id_str)
+            ]
+            _replace_sheet_rows(ev_ws, ev_header, ev_keep)
+
+        yk_rows = yk_ws.get_all_values()
+        if yk_rows:
+            yk_header = yk_rows[0]
+            yk_keep = [
+                r
+                for r in yk_rows[1:]
+                if not (r and str(r[0]).strip() == overwrite_id_str)
+            ]
+            _replace_sheet_rows(yk_ws, yk_header, yk_keep)
+    else:
+        win_id = int(datetime.now(JST).timestamp() * 1000) % 1000000000
+        try:
+            win_id = _next_id_from_rows(ev_rows, 0)
+        except Exception:
+            pass
 
     loser_value = loser if (win_type == "ロン" and loser) else ""
     sid_value = session_id if session_id is not None else ""
@@ -639,6 +667,7 @@ def save_win(
                 [[win_id, yaku, cnt] for yaku, cnt in yaku_data.items()]
             )
         )
+    return win_id
 
 
 def delete_win(win_id, book_target: str | None = None):
